@@ -483,7 +483,11 @@ async function saveProfile(items) {
 // ── 详情 ──
 let detailSeq = 0;
 const curId = () => state.job?.job.id;   // 详情里的操作一律作用到屏幕上显示的这个职位
-async function openJob(id) {
+// 详情面板有没有在本页压一条历史记录（手机上左滑 / 返回键关面板靠它）。
+// 从通知点进来时自动打开的不压：iOS 会把不是用户点击产生的记录跳过，返回时 history.back() 直接退出整个页面，
+// 落到通知打开窗口时的空白页，刷新也还是白的（2026-11-28 用户遇到）。
+let detailPushed = false;
+async function openJob(id, { fromPush = false } = {}) {
   state.sel = id;
   document.querySelectorAll('.card').forEach(c => c.classList.toggle('sel', Number(c.dataset.id) === id));
   const seq = ++detailSeq;
@@ -497,7 +501,7 @@ async function openJob(id) {
   }
   $('detail').classList.add('open'); $('detail').setAttribute('aria-hidden', 'false');
   document.body.classList.add('detail-open');
-  if (!isDesktop() && history.state?.detail !== id) history.pushState({ detail: id }, '');
+  if (!isDesktop() && !fromPush && history.state?.detail !== id) { history.pushState({ detail: id }, ''); detailPushed = true; }
   let d;
   try { d = await api('/api/jobs/' + id); }
   catch {
@@ -510,7 +514,8 @@ async function openJob(id) {
 function closeDetail(fromPop) {
   $('detail').classList.remove('open'); $('detail').setAttribute('aria-hidden', 'true');
   document.body.classList.remove('detail-open');
-  if (!fromPop && !isDesktop() && history.state?.detail) history.back();
+  if (!fromPop && !isDesktop() && detailPushed && history.state?.detail) history.back();
+  detailPushed = false;
   if (!isDesktop()) { state.sel = null; document.querySelectorAll('.card.sel').forEach(c => c.classList.remove('sel')); }
 }
 window.addEventListener('popstate', () => { closeSheet(); if ($('detail').classList.contains('open')) closeDetail(true); });
@@ -910,7 +915,7 @@ if (pushOK) navigator.serviceWorker.register('/sw.js').then(refreshPushState).ca
 (async () => {
   await Promise.all([loadSummary(), loadList()]);
   const deepJob = Number(new URLSearchParams(location.search).get('job'));   // 从通知点进来：/?job=123
-  if (deepJob) { history.replaceState(null, '', '/'); openJob(deepJob); }
+  if (deepJob) { history.replaceState(null, '', '/'); openJob(deepJob, { fromPush: true }); }
   else if (isDesktop() && state.jobs[0]) openJob(state.jobs[0].id);
 })();
 </script>

@@ -33,12 +33,23 @@
 | 把日常 Chrome 的 cookie 拷进抓取 profile | 2026-11-22 | SEEK Auth0 refresh token 轮换，两边一起被登出。改用专用 profile 单独登录 |
 | Gmail 邮件分类改用 agy | 2026-11-27 讨论后不做 | API 一次约 1 秒，agy 约 10 秒；面试邀请要及时推送；会和打分抢额度。成本可以忽略（11 月 77 次调用约 0.026 美元） |
 | 手动维护的固定 scorer agent（`~/job-match/.agents/agents/scorer/agent.md`） | 2026-11-28 | agent 正文和 AGENTS.md 是两个来源，又在仓库外；改用 `agy_api` 按 system 内容自动生成 agent |
+| LinkedIn 登录模式按时间排序（`sortBy=DD`）/ 缩短时间窗（`f_TPR=r7200`），或改用不登录模式高频找新职位 | 2026-11-28 试过后不做 | 新版搜索页 `/jobs/search-results/` 两个参数都不认：带不带 `sortBy=DD`、窗口 24h 还是 2h，第一页 25 张卡完全一样（实测 3 次页面加载）。不登录模式按时间排序，但高频跑有封号 / 限 IP 风险，用户要求稳妥，不做 |
 | `score.py` 直接 import 仓库外的插件目录（`~/.claude/...` 或 `~/agy-plugin-cc`） | 2026-11-28 讨论后不做 | systemd 定时任务依赖仓库外的文件：插件升级、挪位置、换电脑后打分会静默停掉（打分失败只打日志）。改为复制一份 `agy_api.py` 进仓库 |
 
 ---
 
-## Push counts only jobs still waiting in the 新 list, not closed jobs pulled in by rejection emails
+## Opening a job from a push no longer leaves a blank page when you go back
 2026-11-28 · 
+- 起因：用户在 iPhone 上点推送，自动打开了某个职位的详情，点左上角返回后整页变白，刷新还是白，彻底重启 App 才恢复。
+- 改了什么：从通知点进来（`/?job=`）自动打开的详情不再 `history.pushState`，关闭时也不 `history.back()`，只关面板。用户自己点开的详情照旧压一条历史记录（`detailPushed` 记录这条是不是本页压的），左滑 / 返回键照旧。
+- 原因（推断，没在 iPhone 上复现）：页面启动时没有用户点击就压了一条记录，iOS 会跳过这类记录，`history.back()` 于是退出了整个页面，回到通知打开窗口时的空白起始页。截图里的返回键是灰的、底部是系统内嵌浏览器的工具栏，和这个推断一致。
+- 文件：`static/index.html`（`openJob`、`closeDetail`、启动时的深链接）、`ARCHITECTURE.md`（第 12 节「推送 / 手机」）。
+- 数据：无。
+- 验证：桌面 Chrome 手机尺寸下：打开 `/?job=746` → 点返回，面板关上、仍在列表页；手动打开职位 → 点返回，和用 `history.back()`（模拟左滑）都能关面板、不离开页面。**没有在 iPhone 上验证**，要用户下次点推送后试一次。
+- 遗留：通知点进来的详情不能用左滑手势关。
+
+## Push counts only jobs still waiting in the 新 list, not closed jobs pulled in by rejection emails
+2026-11-28 · 8a84b31
 - 起因：用户反馈"一直收到推送，但是看不到任何新增的职位"。查日志：15:47 和 19:08 两次邮件检查在被拒推送之外各推了一条"1 个新职位"，19:10 的整轮抓取又推了一次。这几个"新职位"是 `email_lookup` 按拒信从 LinkedIn 补抓的（#731 The Onset、#736 Halcyon Knights），入库就是 closed，网页上只在「已结束」，「新」里找不到。#736 是在 19:07 那轮抓取进行中被邮件检查建的，所以按 `created_at >= t0` 被整轮又算了一次。
 - 改了什么：推送和桌面通知里的"新职位"只算 `run.NEW_SQL`（`filtered=0` 且状态 new / shortlisted，等于网页 `web.VIEWS["active"]`），整轮抓取和每分钟邮件检查两条路径都改。日志行"这一轮新增（未过滤）N 个"改为"这一轮新增（待看）N 个"。推送标题里的数字以实际列出的职位为准；列表为空时不推新职位，但出错推送照发。
 - 文件：`run.py`（`NEW_SQL`、`count_new`、`notify_phone`）、`test_core.py`（新增 `PushNewJobs`）、`ARCHITECTURE.md`（1.2 补充、1.3、第 12 节「推送 / 手机」）。
