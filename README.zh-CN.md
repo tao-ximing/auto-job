@@ -71,6 +71,7 @@ python3 run.py --only gmail          # 只同步 Gmail
 | `email_lookup.py` | 邮件补抓：邮件对不上库里的职位时，去 SEEK / LinkedIn 搜出来建职位 |
 | `llm.py` | Gemini 分类（带月度预算上限） |
 | `score.py` | 匹配分：agy CLI 按 `~/job-match/AGENTS.md`（简历 + 规则，不进 git）打分 |
+| `agy_api.py` | 把 agy 当干净的 LLM API 调用（agy-plugin-cc 客户端的副本，改要在源仓库改再覆盖过来） |
 | `test_rules.py` | 测试 |
 | `test_core.py` | 核心测试（不依赖个人规则） |
 | `docs_check.py` | 把 ARCHITECTURE.md / CHANGELOG.md 和代码逐项对比（提交前钩子会跑） |

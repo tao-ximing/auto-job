@@ -32,8 +32,28 @@
 | LinkedIn remote 参数 `f_WT=2`、关键词里写 "remote" | 2026-11-23 | `f_WT=2` 被新版页面删掉；关键词只是相关度加权。改用 `f_SAL` + 卡片地点筛 |
 | 把日常 Chrome 的 cookie 拷进抓取 profile | 2026-11-22 | SEEK Auth0 refresh token 轮换，两边一起被登出。改用专用 profile 单独登录 |
 | Gmail 邮件分类改用 agy | 2026-11-27 讨论后不做 | API 一次约 1 秒，agy 约 10 秒；面试邀请要及时推送；会和打分抢额度。成本可以忽略（11 月 77 次调用约 0.026 美元） |
+| 手动维护的固定 scorer agent（`~/job-match/.agents/agents/scorer/agent.md`） | 2026-11-28 | agent 正文和 AGENTS.md 是两个来源，又在仓库外；改用 `agy_api` 按 system 内容自动生成 agent |
+| `score.py` 直接 import 仓库外的插件目录（`~/.claude/...` 或 `~/agy-plugin-cc`） | 2026-11-28 讨论后不做 | systemd 定时任务依赖仓库外的文件：插件升级、挪位置、换电脑后打分会静默停掉（打分失败只打日志）。改为复制一份 `agy_api.py` 进仓库 |
 
 ---
+
+## Score through agy_api, a copy of the agy-plugin-cc client; AGENTS.md becomes the system instruction
+2026-11-28 · 
+- 起因：用户要把"把 agy 当干净的 Gemini API 用"的做法做成通用的，给别的项目（local-life-app 的热量估算）也用。于是从 `score.py` 抽出来，放进新仓库 `~/agy-plugin-cc`（Claude Code 插件 `agy@agy-plugin-cc`，skill `agy-api`），这里改为用它的副本。
+- 改了什么：
+  - `score.score_one` 改调 `agy_api.generate_json`。AGENTS.md 从"拼在用户消息开头"改为 **system 指令**（写进 `agy_api` 自动生成的精简 agent 正文）；用户消息只有职位信息、JD 和 JSON 格式要求，从 stdin 传。
+  - 每个职位仍是一个新对话（不复用 conversation_id）。
+  - 新增：返回的 JSON 解析不了或缺字段时，在同一对话里让它重答一次（之前直接记失败，等下一轮）。
+  - agy 调用带 `--project auto-job`（只用来在 agy 历史里归类）。
+  - `score.check` 不再检查 `~/job-match/.agents/agents/scorer/agent.md`，只检查 agy 和 AGENTS.md。
+  - 去掉 `score._parse`、`AGY`、`AGENT`（移到 `agy_api`）。
+- 文件：`agy_api.py`（新，副本 0.1.0，文件头写明来源）、`score.py`、`test_core.py`（新增 `ScoreOne`：system / prompt 分工、`--project`、分数截断、track 不对和 `AgyError` 记失败）、`ARCHITECTURE.md`（第 2 节模块、3.2 仓库外文件、3.3、3.4 环境变量 `AGY_BIN` / `AGY_API_MODEL` / `AGY_API_HOME`、5.3、第 7 节 agy、第 8 节「agy 调用方式」、第 9 节打分规则）、`README.md`、`README.zh-CN.md`。
+- 数据：无（表结构和已有分数都没动）。仓库外：新增 `~/.cache/agy-api/<哈希>/.agents/agents/raw/agent.md`（正文 = AGENTS.md 全文，权限 600）；`~/job-match/.agents/agents/scorer/agent.md` 已不用，**还没删**（删除操作被权限拦下，留给用户手动删）。
+- 验证：`python3 -m unittest test_core`（10 个通过）、`python3 -m unittest test_rules`（33 个通过）、`python3 docs_check.py`（通过，13 个环境变量）；真调一次 `score.score_one`（职位 #733，只读不写库，不和旧分数比较）：没有错误，返回格式正确，1 轮、5376 token（输入 4595）、10 秒。
+- 遗留：
+  - AGENTS.md 从用户消息挪到 system，分数可能和以前有偏差，按用户要求**没有做新旧分数对比**。
+  - `~/.cache/agy-api/` 下的旧目录不会自动清理（每改一次 AGENTS.md 多一个约 13 KB 的目录）。
+  - `agy_api.py` 要和源仓库手动同步。
 
 ## Project docs: ARCHITECTURE, CHANGELOG, CLAUDE.md with automatic doc checks
 2026-11-27 ·

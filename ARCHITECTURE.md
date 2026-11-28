@@ -88,6 +88,7 @@
 | `ingest.py` | 写库 | `Ingestor.add()` 入库 + 过滤 + 去重；`merge_jobs`、`refilter`、`refilter_company`、`rebuild` | 抓取、补抓、网页 |
 | `rules.py` | 纯函数 + 拉黑名单文件 | 规范化、`evaluate()` 过滤、`match()` 去重打分、拉黑名单读写 | `ingest`、`web`、`gmail_sync` |
 | `score.py` | 打分 | agy 打分、`Background` 后台线程、`RANK_SQL` 排序表达式 | `run.py`、`web.py`；手动 `python3 score.py [--all\|--rescore]` |
+| `agy_api.py` | 外部接口（副本） | 把 agy 当干净的 LLM API 调用：精简 agent、system 指令、prompt 走 stdin、JSON 解析和重答。**副本**，源头是 `~/agy-plugin-cc` 的 `plugins/agy/skills/agy-api/agy_api.py`，不要只在这里改 | `score.score_one`、`score.check` |
 | `db.py` | 表结构 | 建表、迁移、**状态定义和 `next_status`** | 所有模块 |
 | `gmail.py` | 外部接口 | Gmail 只读授权（PKCE）、请求 | `gmail_sync` |
 | `gmail_sync.py` | 写库 | 拉邮件、预筛、规则分类、匹配职位、改状态 | `run.run_gmail`；手动 `--reprocess` |
@@ -99,7 +100,7 @@
 | `static/index.html` | 前端 | 单文件 PWA（原生 JS） | 浏览器 |
 | `static/sw.js` | 前端 | service worker：**只**收推送、点通知打开页面，不缓存 | 浏览器 |
 | `docs_check.py` | 检查 | 本文档和代码逐项对比；篇幅提醒（本文档超过 1000 行、第 12 节某个子系统超过 150 行时提示拆到 `docs/<子系统>.md`，原处留一行索引；联动清单和第 9 节始终留在本文档） | 提交前钩子、手动 |
-| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、后台打分（中途 / 最后一刻 / id 复用）、并发写入。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
+| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
 | `test_rules.py` | 测试（不进 git） | 依赖个人 `filters.toml` 的测试 | `python3 -m unittest test_rules` |
 | `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
 | `hooks/pre-commit` | git 钩子 | 改了非 `*.md` 文件必须同时改 CHANGELOG.md；对暂存区快照跑 `docs_check.py` | `git config core.hooksPath hooks` |
@@ -130,8 +131,9 @@
 
 | 位置 | 作用 |
 |---|---|
-| `~/job-match/AGENTS.md` | 打分规则 + 完整简历（单一来源）。`score._rules()` 每次读出来放进消息；在这个目录里直接和 agy 聊天时，默认 agent 也会自动读它 |
-| `~/job-match/.agents/agents/scorer/agent.md` | 精简 agent：`excludeDefaultComponents: true`、`tools: []`、`inheritCustomizations: false` |
+| `~/job-match/AGENTS.md` | 打分规则 + 完整简历（单一来源）。`score._rules()` 每次读出来作为 system 指令交给 `agy_api`；在这个目录里直接和 agy 聊天时，默认 agent 也会自动读它 |
+| `~/.cache/agy-api/<哈希>/.agents/agents/raw/agent.md` | `agy_api` 自动生成的精简 agent（`excludeDefaultComponents: true`、`tools: []`），正文就是 AGENTS.md 的全文，权限 600。目录名是 system 内容的哈希：改了 AGENTS.md 就换一个新目录，旧的不自动删 |
+| `~/agy-plugin-cc` | `agy_api.py` 的源仓库（Claude Code 插件 `agy@agy-plugin-cc`）。改客户端在那里改，再覆盖到本仓库 |
 | `~/.cache/auto-job-profile` | 专用 Chrome profile（SEEK、LinkedIn 都在这里单独登录）。`AUTO_JOB_PROFILE` 可改 |
 | `~/.config/systemd/user/auto-job*` | systemd 单元 |
 | `~/.bashrc` | `GEMINI_API_KEY` 的兜底来源（`llm._key`） |
@@ -141,7 +143,7 @@
 - Python 3.14，**没有 pip**：只用标准库 + 系统自带的 `cryptography`、`PIL`。
 - Node + Playwright（`~/.npm-global/lib/node_modules/playwright`，`PW_PATH` 可改）；`google-chrome`；`Xvfb`（没有时退回新版 headless）。
 - LinkedIn / SEEK 登录模式需要**已登录的桌面会话**：cookie 用 GNOME keyring 加密，keyring 登录后才解锁。
-- `agy` CLI（`~/.local/bin/agy`），用订阅额度，不用 API key。
+- `agy` CLI（`agy_api.AGY`：环境变量 `AGY_BIN` → PATH → `~/.local/bin/agy`），用订阅额度，不用 API key。
 - Tailscale（`tailscale serve`）。
 
 ### 3.4 环境变量
@@ -150,7 +152,7 @@
 |---|---|---|
 | `AUTO_JOB_DB` | `jobs.db` | 数据库路径（`db.DB_PATH`） |
 | `AUTO_JOB_BLOCKED` | `blocked_companies.json` | 拉黑名单路径 |
-| `AUTO_JOB_MATCH_DIR` | `~/job-match` | 打分规则和 agent 所在目录 |
+| `AUTO_JOB_MATCH_DIR` | `~/job-match` | 打分规则（AGENTS.md）所在目录 |
 | `AUTO_JOB_AGY_MODEL` | `gemini-4-neon-medium` | 打分模型 |
 | `AUTO_JOB_GEMINI_MODEL` | `gemini-flash-lite-latest` | 邮件分类模型 |
 | `AUTO_JOB_GEMINI_BUDGET` | `8` | 邮件分类月度预算（美元） |
@@ -158,6 +160,9 @@
 | `AUTO_JOB_PUSH_SUBJECT` | `push_keys.json` 里的 subject | VAPID subject |
 | `AUTO_JOB_PROFILE` | `~/.cache/auto-job-profile` | 专用浏览器 profile |
 | `PW_PATH` | `~/.npm-global/...` | Playwright 路径 |
+| `AGY_BIN` | PATH 里的 `agy`，没有就 `~/.local/bin/agy` | agy 路径（`agy_api.py`） |
+| `AGY_API_MODEL` | `gemini-4-neon-medium` | `agy_api` 的默认模型；`score.py` 总是显式传 `AUTO_JOB_AGY_MODEL`，所以对打分不起作用 |
+| `AGY_API_HOME` | `~/.cache/agy-api` | `agy_api` 自动生成 agent 的目录 |
 
 **测试隔离只隔离了一部分**：`AUTO_JOB_DB` + `AUTO_JOB_BLOCKED` 能让网页和入库用测试库（`.claude/launch.json` 的 `web-test` 就是这样，端口 8799；它指向的测试库路径是某次会话的临时目录，用之前先改），但 Gmail 凭据、`push_keys.json`、浏览器 profile、agy 仍然是真的。测试时不要点「发送测试通知」，不要跑会推送或抓取的命令。
 
@@ -442,7 +447,8 @@
 - 排序按每个职位自己的状态决定（`web.list_jobs`）：状态是 new / shortlisted 的按排序分从高到低，**没打分的排最前**（`NULLS FIRST`，不埋掉），同分按发布时间；其他状态按最近活动时间。「全部」「已过滤」视图里也是这样。
 - 网页：卡片显示分数 + 类别，没打分的待处理职位显示「待打分」；分数颜色 ≥70 绿、≥45 灰、其余红（`scoreCls`）；详情「匹配度」一节列理由、风险、硬缺口、小缺口。
 - 推送标题里的「N 个 60 分以上」：`run.HIGH_SCORE = 60`。
-- agy 调用实测（2026-11-26）：1 轮、约 5k token、10–16 秒。代码里没有断言，换模型或 agy 升级后可能变。
+- agy 调用实测（2026-11-26）：1 轮、约 5k token、10–16 秒。改用 `agy_api` 后（2026-11-28，1 个职位）：1 轮、5376 token（输入 4595）、10 秒。代码里没有断言，换模型或 agy 升级后可能变。
+- 每个职位一个新对话（不带 conversation_id），职位之间上下文不相通。返回的 JSON 解析不了或缺字段时，`agy_api.generate_json` 在同一对话里让它重答一次，所以偶尔一个职位用两次调用。agy 调用全部带 `--project auto-job`（只用来在 agy 历史里归类）。
 
 ### 5.4 过滤规则名（`rules.evaluate`；网页 `RULE` 里的中文名）
 
@@ -547,7 +553,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | LinkedIn 不登录接口 `jobs-guest` | 搜索、职位详情（能看出是不是外部投递） | 每页 10 条；HTTP 429 / 999 就停；不认 remote 参数 |
 | Gmail API | 只读（`gmail.readonly`），Personal mode GCP 项目，historyId 增量 | **只有 HTTP 404 才能跳过**：取元数据 404 跳过这封；history 过期 404 按 `gmail_last_ok` 回补；其他错误不推进游标。取全文时的 404 会让整次同步失败 |
 | Gemini API（`llm.py`） | 邮件分类，结构化 JSON 输出 | 月度预算做在代码里（偏高估价）；key 按 环境变量 → `.env` → `~/.bashrc` 的顺序找（systemd 里没有这个环境变量） |
-| agy CLI | 打分：`agy -p <AGENTS.md + JD + JSON 格式> --agent scorer --model <模型> --output-format json --disable-slash-commands --print-timeout 240s` | **不能加 `--json-schema`**（精简 agent 没有结构化输出组件，会反复重试）；精简 agent **不会自动读 AGENTS.md**；用订阅的 Gemini 额度（`agy -p /quota` 查） |
+| agy CLI | 打分，经 `agy_api.generate_json`：cwd = `~/.cache/agy-api/<哈希>/`，`agy -p= --input-format stream-json --output-format stream-json --agent raw --model <模型> --disable-slash-commands --print-timeout 240s --project auto-job`；system = AGENTS.md（写在自动生成的 agent.md 里），用户消息 = 职位信息 + JD + JSON 格式要求，从 stdin 进 | **不能加 `--json-schema`**（精简 agent 没有结构化输出组件，会反复重试）；精简 agent **不会自动读 AGENTS.md**，所以由 `score._rules()` 读出来当 system；用订阅的 Gemini 额度（`agy -p /quota` 查） |
 | Web Push（`push.py`） | VAPID（RFC 8292），`cryptography` 签名 | Apple 要求 subject 是 mailto: 或 https:；iOS 16.4+、必须从主屏幕图标打开才能订阅 |
 | Tailscale | `tailscale serve --https=8443` | 本机不走 MagicDNS，测试用 `curl --resolve`；不能用 100.x IP（PWA 要有效证书） |
 
@@ -566,7 +572,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | **合并 / 删除职位** | `ingest.merge_jobs`、`score._save` / `Background._seen`（按 id + created_at）、所有拿着 job id 做异步工作的地方 | SQLite 会复用被删掉的最大 id：异步写回时必须核对不是另一个职位（`test_core.BackgroundScorer.test_reused_job_id_not_overwritten`） |
 | **同一条数据可能同时被自动任务和手动操作修改** | `email_lookup.run`（先查再入库再关联）、`web` 的手动关联 / 忽略 / 合并（先查后写）、撤销的 `expect` | 目前都不是原子的（第 11 节）。改这些路径时要考虑"手动操作落在中间"会不会被覆盖 |
 | **打分 / 排序** | `score.TRACKS` / `SCHEMA` / `RANK_SQL` / `Background`；`web.list_jobs`；`run.notify_phone` / `HIGH_SCORE`；网页 `TRACK` / `scoreCls` / `fitHtml`；`~/job-match/AGENTS.md` | `docs_check.py` 通过；`test_core` 的后台打分测试（包括"最后一刻进来的职位"）；改了 AGENTS.md 后 `python3 score.py --rescore` |
-| **agy 调用方式** | `score.score_one`、`~/job-match/.agents/agents/scorer/agent.md` | 一次调用 1 轮（`num_turns=1`）、约 5k token；不加 `--json-schema`；消息里带 AGENTS.md 全文 |
+| **agy 调用方式** | `score.score_one` / `check`、`agy_api.py`（副本，源头 `~/agy-plugin-cc`） | 一次调用 1 轮（`num_turns=1`）、约 5k token；不加 `--json-schema`；system 是 AGENTS.md 全文；`test_core.ScoreOne` 通过。**改 `agy_api.py` 先改源仓库**，再整个覆盖过来，并更新源仓库 ARCHITECTURE.md 第 5 节的版本 |
 | **过滤规则** | `filters.toml` + `filters.example.toml`（`load_filters` 要求所有段都在）、`rules.evaluate`、网页 `RULE` | `docs_check.py` 通过；改完 `python3 ingest.py --refilter`。**`[gmail] extra_ignore_subject` 是 `gmail_sync` 导入时读的**，`--refilter` 管不到，下次进程启动才生效 |
 | **网页 `static/index.html`** | 全部；请求序号 `detailSeq` / `listSeq` / `pickSeq` 和 `curId()` | `node checks/ui_check.mjs`（脚本语法、页面启动无报错、投递链接）。新的异步请求要考虑"响应回来时用户已经换了职位 / 换了搜索词"（第 11 节列了现有的漏洞）。不用重启服务（每次请求都从磁盘读），已打开的 PWA 会因为 `ver` 变化自动重新加载 |
 | **`web.py`** | | `systemctl --user restart auto-job-web.service` |
@@ -602,7 +608,9 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - LinkedIn 只有 `jobs-noreply@linkedin.com` 是申请相关。
 
 ### 打分
-- 不传 `--json-schema`；AGENTS.md 由 `score.py` 放进消息。
+- 不传 `--json-schema`；AGENTS.md 由 `score.py` 读出来当 system 指令（精简 agent 不会自己读）。
+- 每个职位一个新对话，不复用 conversation_id（职位之间上下文隔离）。
+- `agy_api.py` 是 agy-plugin-cc 的副本，进 git、不 import 仓库外的插件目录：systemd 定时任务不能因为插件升级或挪位置就悄悄停掉打分（打分失败只打日志，不推送）。
 - 后台打分停下前要再查一遍（`Background._loop` 的 `stopping`），否则最后几秒入库的职位漏到下一轮。
 - 打分只用来排序，**不隐藏职位**（用户原则：多看几个也不要漏）。
 

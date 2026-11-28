@@ -41,7 +41,7 @@ Each new job that passes the rule filters is scored 0-100 by the `agy` (Antigrav
 
 - The resume and scoring rules live outside this repo, in `~/job-match/AGENTS.md`. The key question is whether the resume, as it is, would get past ATS and a recruiter screen, not whether I could do the job.
 - Each job gets a track (AI / general SWE / needs a different resume / cross-stack), a reason, gaps and red flags.
-- It runs a minimal custom agent (`~/job-match/.agents/agents/scorer/agent.md`, `excludeDefaultComponents: true`) to drop agy's built-in system prompt: about 5k tokens per job instead of 15k.
+- It calls agy through `agy_api.py`, a copy of the client from my agy-plugin-cc Claude Code plugin (a local repo, not published yet): a minimal custom agent (`excludeDefaultComponents: true`, no tools) whose system instruction is `AGENTS.md`, so agy's built-in coding prompt is dropped (about 5k tokens per job instead of 15k). Each job is a fresh conversation.
 - Jobs are scored in the background while scraping, so a score appears seconds after a job is ingested.
 
 ## Common commands
@@ -72,6 +72,7 @@ python3 run.py --only gmail          # sync Gmail only
 | `rules.py` | Normalisation, filters, dedup scoring (pure functions) |
 | `ingest.py` | Ingest, filter, dedup, merge |
 | `score.py` | Match score: agy CLI scores jobs against `~/job-match/AGENTS.md` (resume + rules, not in git) |
+| `agy_api.py` | Calls agy as a plain LLM API (copy of the agy-plugin-cc client; edit it there, then copy it over) |
 | `run.py` | Runs all searches + notifications |
 | `db.py` | Schema |
 | `web.py` + `static/` | Web app + PWA (manifest, service worker, icons) |

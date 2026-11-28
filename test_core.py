@@ -69,6 +69,52 @@ class StatusRules(unittest.TestCase):
             self.assertIsNone(c.execute("SELECT status FROM events ORDER BY id DESC LIMIT 1").fetchone()[0])
 
 
+class ScoreOne(unittest.TestCase):
+    """score.score_one 怎么调 agy_api。不调用真的 agy。"""
+    ROW = {"id": 7, "title": "AI Engineer", "company": "Acme", "location": "Melbourne", "wa": None, "salary": None,
+           "jd": "Build RAG systems."}
+    GOOD = {"score": 120, "track": "ai", "reason": "r", "gaps_minor": [], "gaps_major": [], "red_flags": []}
+
+    def setUp(self):
+        self._orig = score.agy_api.generate_json, score._rules
+        self.calls = []
+        score._rules = lambda: "RULES AND RESUME"
+
+    def tearDown(self):
+        score.agy_api.generate_json, score._rules = self._orig
+
+    def fake(self, reply):
+        def f(prompt, **kw):
+            self.calls.append((prompt, kw))
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        score.agy_api.generate_json = f
+
+    def test_rules_are_system_and_job_is_prompt(self):
+        self.fake(dict(self.GOOD))
+        jid, out, err = score.score_one(self.ROW)
+        prompt, kw = self.calls[0]
+        self.assertEqual((jid, err), (7, None))
+        self.assertEqual(kw["system"], "RULES AND RESUME")
+        self.assertNotIn("RULES AND RESUME", prompt)
+        self.assertIn("AI Engineer", prompt)
+        self.assertIn("Build RAG systems.", prompt)
+        self.assertEqual(kw["schema"], score.SCHEMA)
+        self.assertEqual(kw["project"], "auto-job")
+        self.assertEqual(out["score"], 100)   # 截到 0-100
+
+    def test_bad_track_is_failure(self):
+        self.fake(dict(self.GOOD, track="nope"))
+        self.assertIsNone(score.score_one(self.ROW)[1])
+
+    def test_agy_error_is_failure(self):
+        self.fake(score.agy_api.AgyError("超时（240s）"))
+        _, out, err = score.score_one(self.ROW)
+        self.assertIsNone(out)
+        self.assertIn("超时", err)
+
+
 class BackgroundScorer(unittest.TestCase):
     """score.Background。不调用真的 agy。"""
 
