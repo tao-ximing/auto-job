@@ -60,7 +60,7 @@
 补充：
 - `--only seek|linkedin|gmail` 只跑对应的步骤（`--only gmail` 不启动后台打分）。
 - 没有 `token.json` 时 Gmail 两个入口都直接跳过。
-- "本轮新职位"按 `jobs.created_at >= t0 AND filtered=0` 统计；"本轮错误"按 `runs.started_at >= t0` 统计。
+- "本轮新职位"按 `jobs.created_at >= t0` 且 `run.NEW_SQL`（没被过滤、状态 new / shortlisted，和网页「待处理」`web.VIEWS["active"]` 一致，`test_core.PushNewJobs` 断言两者相同）统计：拒信补抓回来、入库就是 closed 的职位不算新职位，只出现在被拒那条推送里；抓取进行中邮件检查建的这类职位也不会被整轮再算一次。"本轮错误"按 `runs.started_at >= t0` 统计。
 - 只有新邮件（被拒 / 笔试 / 面试 / Offer）、没有新职位也没出错时，整轮也会推一条邮件通知（`notify_mail`）。
 
 顺序背后的真实约束（不是"必须这个顺序"，而是这些条件不能破）：
@@ -70,7 +70,7 @@
 
 ### 1.3 每分钟的邮件检查（`run.py` `gmail_poll()`）
 
-拿不到 `.gmail.lock`（整轮正在同步）就直接退出 → 用 historyId 看有没有新邮件，没有就只推进游标、不记 `runs` → 有才调用 `run_gmail` 完整同步并推送；邮件补抓带进来的新职位也会推送。
+拿不到 `.gmail.lock`（整轮正在同步）就直接退出 → 用 historyId 看有没有新邮件，没有就只推进游标、不记 `runs` → 有才调用 `run_gmail` 完整同步并推送；邮件补抓带进来的新职位也会推送（同样只算 `run.NEW_SQL` 的，所以拒信补抓的 closed 职位不推"新职位"）。
 这里**不检查 `runs.error`、不推送已处理的错误**（错误只会在下一次整轮抓取时一起报；崩溃仍由 OnFailure 推送）。
 
 ---
@@ -701,4 +701,4 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - VAPID subject 用的是 tailnet 网页地址，没放个人邮箱。
 - 主屏幕 Web App 不会自己刷新：回到前台（visibilitychange / pageshow）、每分钟自动刷新列表（输入时不刷、不重画详情）、顶部有刷新按钮；页面代码更新靠 `ver` 自动重新加载。
 - 手动 / 脚本改状态不会推送；推送只在抓取发现新职位、邮件说明被拒 / 笔试 / 面试 / Offer、任务出错时发。
-- 每小时的通知只统计本轮（`started_at >= t0`），只在有未过滤新职位或出错时发。
+- 每小时的通知只统计本轮（`started_at >= t0`），只在有待处理的新职位（`run.NEW_SQL`）或出错时发。

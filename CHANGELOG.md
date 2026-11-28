@@ -37,8 +37,17 @@
 
 ---
 
-## Score through agy_api, a copy of the agy-plugin-cc client; AGENTS.md becomes the system instruction
+## Push counts only jobs still waiting in the 新 list, not closed jobs pulled in by rejection emails
 2026-11-28 · 
+- 起因：用户反馈"一直收到推送，但是看不到任何新增的职位"。查日志：15:47 和 19:08 两次邮件检查在被拒推送之外各推了一条"1 个新职位"，19:10 的整轮抓取又推了一次。这几个"新职位"是 `email_lookup` 按拒信从 LinkedIn 补抓的（#731 The Onset、#736 Halcyon Knights），入库就是 closed，网页上只在「已结束」，「新」里找不到。#736 是在 19:07 那轮抓取进行中被邮件检查建的，所以按 `created_at >= t0` 被整轮又算了一次。
+- 改了什么：推送和桌面通知里的"新职位"只算 `run.NEW_SQL`（`filtered=0` 且状态 new / shortlisted，等于网页 `web.VIEWS["active"]`），整轮抓取和每分钟邮件检查两条路径都改。日志行"这一轮新增（未过滤）N 个"改为"这一轮新增（待看）N 个"。推送标题里的数字以实际列出的职位为准；列表为空时不推新职位，但出错推送照发。
+- 文件：`run.py`（`NEW_SQL`、`count_new`、`notify_phone`）、`test_core.py`（新增 `PushNewJobs`）、`ARCHITECTURE.md`（1.2 补充、1.3、第 12 节「推送 / 手机」）。
+- 数据：无。
+- 验证：`python3 -m unittest test_core`（11 个通过）；把 `run.py` 退回旧版时 `PushNewJobs` 失败；`python3 -m unittest test_rules` 通过；`python3 docs_check.py`。
+- 遗留：被拒推送本身照旧（按邮件分类推）。
+
+## Score through agy_api, a copy of the agy-plugin-cc client; AGENTS.md becomes the system instruction
+2026-11-28 · bc2f3d4
 - 起因：用户要把"把 agy 当干净的 Gemini API 用"的做法做成通用的，给别的项目（local-life-app 的热量估算）也用。于是从 `score.py` 抽出来，放进新仓库 `~/agy-plugin-cc`（Claude Code 插件 `agy@agy-plugin-cc`，skill `agy-api`），这里改为用它的副本。
 - 改了什么：
   - `score.score_one` 改调 `agy_api.generate_json`。AGENTS.md 从"拼在用户消息开头"改为 **system 指令**（写进 `agy_api` 自动生成的精简 agent 正文）；用户消息只有职位信息、JD 和 JSON 格式要求，从 stdin 传。

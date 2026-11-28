@@ -189,5 +189,31 @@ class ConcurrentWrite(unittest.TestCase):
         self.assertNotEqual(c.execute("SELECT last_seen FROM postings").fetchone()[0], before)
 
 
+class PushNewJobs(unittest.TestCase):
+    """推送里的"新职位"只算网页「新」那一栏的：拒信补抓回来、入库就是 closed 的职位不算（以前会推"1 个新职位"但网页里找不到）。"""
+
+    def test_closed_job_from_email_not_pushed_as_new(self):
+        import run, web
+        from unittest import mock
+        self.assertEqual(run.NEW_SQL, web.VIEWS["active"])   # 两边要一致，否则推送和网页又对不上
+        c = connect(os.path.join(_TMP, "push.db")); ing = Ingestor(c)
+        t0 = db.now()
+        ing.add(post(source_id="90", url="https://au.seek.com/job/90", company="Live Co", title="AI Engineer")); c.commit()
+        ing.add(post(source_id="91", url="https://au.seek.com/job/91", company="Rejected Co", title="ML Engineer",
+                     description="Different job entirely. " * 30)); c.commit()
+        c.execute("UPDATE jobs SET status='closed' WHERE company='Rejected Co'"); c.commit()
+        self.assertEqual(run.count_new(c, t0), 1)
+        with mock.patch("push.send_all") as send:
+            run.notify_phone(c, t0, run.count_new(c, t0), [])
+        title, body = send.call_args.args[1:3]
+        self.assertTrue(title.startswith("1 个新职位"))
+        self.assertIn("Live Co", body)
+        self.assertNotIn("Rejected Co", body)
+        c.execute("UPDATE jobs SET status='closed'"); c.commit()
+        with mock.patch("push.send_all") as send:
+            run.notify_phone(c, t0, run.count_new(c, t0), [])
+        send.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

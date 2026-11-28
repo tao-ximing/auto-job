@@ -201,7 +201,7 @@ def gmail_poll():
     if mail:
         print("Gmail: 新邮件 %d 封，求职相关 %d，匹配 %d，未归类 %d" % (mail["seen"], mail["stored"], mail["matched"], mail["unmatched"]))
         notify_mail(conn, mail)
-        new = conn.execute("SELECT count(*) FROM jobs WHERE created_at >= ? AND filtered=0", (t0,)).fetchone()[0]
+        new = count_new(conn, t0)
         if new:   # 邮件补抓带进来的新职位
             notify_phone(conn, t0, new, [])
 
@@ -230,20 +230,29 @@ def notify_mail(conn, stats):
 HIGH_SCORE = 60   # 推送标题里"几个值得看"的分数线
 
 
+# 推送里算作"新职位"的：没被过滤、状态还是 新 / 想投（网页「新」那一栏 web.VIEWS["active"]）。
+# 拒信补抓回来的职位入库就是 closed，不算；它已经在被拒那条推送里了。
+NEW_SQL = "j.filtered=0 AND j.status IN ('new','shortlisted')"
+
+
+def count_new(conn, t0):
+    return conn.execute(f"SELECT count(*) FROM jobs j WHERE j.created_at >= ? AND {NEW_SQL}", (t0,)).fetchone()[0]
+
+
 def notify_phone(conn, t0, new, errors):
     """推到手机（Web Push）：有新职位列出前 3 个，点通知打开第一个；出错单独推一条。"""
     import push
     try:
-        if new:
-            # 按匹配分从高到低（没打出分的排最前，不埋掉）
-            from score import RANK_SQL
-            rows = conn.execute(f"""SELECT j.id, j.title, j.company, j.llm_score FROM jobs j WHERE j.created_at >= ? AND j.filtered=0
-                                    ORDER BY {RANK_SQL} DESC NULLS FIRST, j.id DESC""", (t0,)).fetchall()
+        # 按匹配分从高到低（没打出分的排最前，不埋掉）
+        from score import RANK_SQL
+        rows = conn.execute(f"""SELECT j.id, j.title, j.company, j.llm_score FROM jobs j WHERE j.created_at >= ? AND {NEW_SQL}
+                                ORDER BY {RANK_SQL} DESC NULLS FIRST, j.id DESC""", (t0,)).fetchall() if new else []
+        if rows:   # 以这里查到的为准：count_new 之后状态可能刚被改过
             hi = sum(1 for r in rows if r["llm_score"] is None or r["llm_score"] >= HIGH_SCORE)
             lines = [(f"[{r['llm_score']}] " if r["llm_score"] is not None else "") + f"{r['title']} @ {r['company']}" for r in rows[:3]] \
                 + ([f"…还有 {len(rows) - 3} 个"] if len(rows) > 3 else [])
             url = f"/?job={rows[0]['id']}" if len(rows) == 1 else "/"
-            title = f"{new} 个新职位" + (f"（{hi} 个 {HIGH_SCORE} 分以上）" if hi < len(rows) else "")
+            title = f"{len(rows)} 个新职位" + (f"（{hi} 个 {HIGH_SCORE} 分以上）" if hi < len(rows) else "")
             push.send_all(conn, title, "\n".join(lines), url, urgency="high")
         if errors:
             push.send_all(conn, "抓取出错", "\n".join(errors))
@@ -304,11 +313,11 @@ def main():
             print("Gmail: 新邮件 %d 封，求职相关 %d，匹配 %d，未归类 %d" % (mail["seen"], mail["stored"], mail["matched"], mail["unmatched"]))
     c = conn.execute("SELECT count(*) total, sum(filtered) filtered FROM jobs").fetchone()
     print(f"库里共 {c['total']} 个职位，其中被过滤 {c['filtered'] or 0} 个")
-    # 只看这一轮：新增且没被过滤的职位数、这一轮的错误
-    new = conn.execute("SELECT count(*) FROM jobs WHERE created_at >= ? AND filtered=0", (t0,)).fetchone()[0]
+    # 只看这一轮：新增的待看职位数（见 NEW_SQL）、这一轮的错误
+    new = count_new(conn, t0)
     errors = [f"{r['source']}: {r['error'].strip().splitlines()[-1]}"
               for r in conn.execute("SELECT source, error FROM runs WHERE started_at >= ? AND error IS NOT NULL", (t0,))]
-    print(f"这一轮新增（未过滤）{new} 个")
+    print(f"这一轮新增（待看）{new} 个")
     if a.notify and (new or errors):
         title = "抓取出错" if errors else f"新职位 {new} 个"
         body = "\n".join(errors) or "打开 http://127.0.0.1:8765 查看"
