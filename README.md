@@ -41,7 +41,7 @@ Each new job that passes the rule filters is scored 0-100 by the `agy` (Antigrav
 
 - The resume and scoring rules live outside this repo, in `~/job-match/AGENTS.md`. The key question is whether the resume, as it is, would get past ATS and a recruiter screen, not whether I could do the job.
 - Each job gets a track (AI / general SWE / needs a different resume / cross-stack), a reason, gaps and red flags.
-- It calls agy through `agy_api.py`, a copy of the client from my agy-plugin-cc Claude Code plugin (a local repo, not published yet): a minimal custom agent (`excludeDefaultComponents: true`, no tools) whose system instruction is `AGENTS.md`, so agy's built-in coding prompt is dropped (about 5k tokens per job instead of 15k). Each job is a fresh conversation.
+- It calls agy through `agy_api.py`, a copy of the client from my agy-plugin-cc Claude Code plugin (a local repo, not published yet): a minimal custom agent (`excludeDefaultComponents: true`, only agy's `finish` tool, which returns the result checked against a JSON schema via `--json-schema`) whose system instruction is `AGENTS.md`, so agy's built-in coding prompt is dropped (about 5k tokens per job instead of 15k). Each job is a fresh conversation.
 - Jobs are scored in the background while scraping, so a score appears seconds after a job is ingested.
 
 ## Common commands

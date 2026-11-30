@@ -1,7 +1,7 @@
 """匹配分：用 agy CLI（Antigravity，默认模型 neon medium）按简历给职位打 0-100 分。
 
 - 简历和打分规则在 ~/job-match/AGENTS.md（不在这个仓库里，不进 git），每次调用读出来作为 system 指令。
-  调用走 agy_api.py（agy-plugin-cc 的副本）：精简 agent，不带 agy 自带的系统提示词和工具；每个职位一个新对话。
+  调用走 agy_api.py（agy-plugin-cc 的副本）：精简 agent，不带 agy 自带的系统提示词，只放行交结果的 finish 工具；每个职位一个新对话。
   你也可以 cd ~/job-match 直接和 agy 聊某个 JD（默认 agent 会自动读 AGENTS.md）。
 - 只给通过规则、待处理（new / shortlisted）、还没打过分的职位打分。每个职位只打一次。
 - 结果：jobs.llm_score / llm_track（ai / swe / other_story / cross_stack）/ llm_detail（JSON：理由、缺口、风险）。
@@ -71,8 +71,9 @@ def score_one(r):
               f"Location: {r['location']}\nWork arrangement: {r['wa'] or 'unknown'}\nSalary: {r['salary'] or 'not stated'}\n\n"
               f"Job description:\n{jd or '(no description available, judge from the title)'}")
     try:
-        # agy_api 不用 --json-schema（精简 agent 下会反复重试），格式写进提示、自己解析；
-        # 解析不了或缺字段时在同一对话里让它重答一次。
+        # 传了 schema，agy_api 会用 agy 的 --json-schema（精简 agent 只放行 finish 工具），prompt 里不写格式；
+        # agy 按 schema 校验，不合格在同一轮里重答，结果取 structured_output；
+        # 没有 structured_output 或缺字段时，agy_api 在同一对话里再要一次，还不行就抛 AgyError。
         out = agy_api.generate_json(prompt, schema=SCHEMA, system=_rules(), model=MODEL, timeout=TIMEOUT,
                                     project=AGY_PROJECT)
     except agy_api.AgyError as e:

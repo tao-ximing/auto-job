@@ -26,7 +26,7 @@
 | 邮件分类单独一套 8 类（viewed / other …）再靠特例映射到职位状态 | 2026-11-27 | 两套状态对不上，修了三次都在特例上打转（"职位已关闭"一会儿不改状态、一会儿改成已投）。现在邮件直接输出职位状态，见 `db.next_status` |
 | 按 `quick_apply` 标记决定投递链接跳不跳 Chrome | 2026-11-27 | 老帖子没有这个标记就判错。现在按链接去向决定 |
 | SEEK 一键投链接投递页 `/job/<id>/apply` | 2026-11-27 | SEEK App 的通用链接排除了 `/job/*/apply`，iPhone 上只会开内嵌浏览器 |
-| 精简 agy agent + `--json-schema` | 2026-11-26 | 结构化输出靠默认组件，被 `excludeDefaultComponents` 去掉了，会反复重试 4 轮 |
+| `tools: []` 的精简 agy agent + `--json-schema` | 2026-11-26 | `--json-schema` 靠 agy 的 `finish` 工具交结果，`tools: []` 没有它，会反复重试 4 轮后放弃。当时以为精简 agent 都不能用；`agy_api` 0.2.0 改成 `tools: [finish]` 就能用，现在打分用的就是这种（见下面 2026-11-30 那条） |
 | 整轮抓完才统一打分 | 2026-11-26 | LinkedIn 一轮 7–10 分钟，新职位要等很久才有分数。改成后台边抓边打 |
 | 底部弹层用 JS 跟手指（touchmove 改 transform） | 2026-11-25 | 几种调法在 iPhone 上都发涩（每帧等主线程、Safari 网页限 60 帧）。改用原生 scroll-snap |
 | LinkedIn remote 参数 `f_WT=2`、关键词里写 "remote" | 2026-11-23 | `f_WT=2` 被新版页面删掉；关键词只是相关度加权。改用 `f_SAL` + 卡片地点筛 |
@@ -38,8 +38,27 @@
 
 ---
 
+## Score with agy's --json-schema: sync agy_api to 0.2.1
+2026-11-30 · 
+- 起因：源仓库 `~/agy-plugin-cc` 的客户端升到 0.2.0，推翻了"精简 agent 不能用 `--json-schema`"的结论：它靠的是 agy 的 `finish` 工具，agent 写 `tools: [finish]` 就能用。用户要求把副本同步过来。同步 local-life-app 时又发现 agy 超时会被误报，源仓库修成 0.2.1，这里在提交前一起同步。
+- 改了什么：
+  - `agy_api.py` 整个覆盖成 0.2.1（先同步 0.2.0，再同步 0.2.1），文件头保留两行来源说明（和 0.1.0 一样，这两行替换了源文件的 `#!` 行），其余和源文件相同。
+  - 打分的调用代码没变，行为变了：`score.SCHEMA` 经 `--json-schema` 传给 agy，用户消息里不再有 JSON 格式要求。agy 按 schema 校验，不合格就让模型在同一轮里重答；结果取 `structured_output`，不再从回复文字里解析 JSON。没有 `structured_output` 或缺字段时，在同一对话里再要一次，还不行就抛 `AgyError`，这个职位记失败（和以前一样留给下一轮）。
+  - 超时（0.2.1）：agy 到了 `--print-timeout` 仍报 `SUCCESS`，只有 `finished_reason: "print_timeout"` 说明是超时。现在直接抛 `AgyError("超时（Ns）")`，不重答，这个职位记失败。0.2.0 会误报「没有调用 finish」，还可能再调一次，一个职位最多等约两个 `TIMEOUT`。
+  - `score.py` 的两处注释（文件开头、`score_one`）改成新的说法。
+- 文件：`agy_api.py`、`score.py`（只改注释）、`ARCHITECTURE.md`（第 2 节模块、3.2、5.3、第 7 节 agy、第 8 节「agy 调用方式」、第 9 节打分）、`README.md`、本文件顶部「已放弃的方案」里 `--json-schema` 那一行。
+- 数据：无（表结构和已有分数都没动）。仓库外：带 schema 的调用用新目录 `~/.cache/agy-api/<哈希>/`（哈希算的是 `"finish\0" + system`），里面的 agent.md 是 `tools: [finish]`。
+- 验证（agy 1.5.20，职位 #640，`gemini-4-neon-medium`；都是只读打开 `jobs.db`，没有写库）：
+  - 0.2.0 和 0.2.1 各做一遍：副本和源文件 `diff`，只差文件头；`python3 -m unittest test_core`（11 个通过）、`python3 -m unittest test_rules`（33 个通过）、`python3 docs_check.py`（通过）。
+  - 正常打分（0.2.0 时真调一次 `score.score_one`，0.2.1 没有重测）：没有错误，90 分、track `ai`，六个字段齐全，有 `structured_output`，1 轮、4949 token（输入 3997）、16.3 秒。
+  - 超时（0.2.1，临时脚本把 `score.TIMEOUT` 设成 2，真调一次 `score.score_one`）：agy 返回 `SUCCESS` + `finished_reason: "print_timeout"`、没有 `structured_output`；结果是 `(640, None, "超时（2s）")`，只启动了一次 agy，共 5.9 秒。
+- 遗留：
+  - 没有真的触发过"agy 校验不合格后重答"和"没超时但没有 `structured_output`"这两种情况；`test_core.ScoreOne` 用的是假的 `generate_json`，也测不到客户端内部。
+  - 没有实测正式的 240 秒超时；重答那次调用才超时、`subprocess` 自己的超时兜底也没有触发过。
+  - 只真调了一个职位，没有和旧做法对比分数，也没有测 3 个并发。
+
 ## Opening a job from a push no longer leaves a blank page when you go back
-2026-11-28 · 
+2026-11-28 · 94bc877
 - 起因：用户在 iPhone 上点推送，自动打开了某个职位的详情，点左上角返回后整页变白，刷新还是白，彻底重启 App 才恢复。
 - 改了什么：从通知点进来（`/?job=`）自动打开的详情不再 `history.pushState`，关闭时也不 `history.back()`，只关面板。用户自己点开的详情照旧压一条历史记录（`detailPushed` 记录这条是不是本页压的），左滑 / 返回键照旧。
 - 原因（推断，没在 iPhone 上复现）：页面启动时没有用户点击就压了一条记录，iOS 会跳过这类记录，`history.back()` 于是退出了整个页面，回到通知打开窗口时的空白起始页。截图里的返回键是灰的、底部是系统内嵌浏览器的工具栏，和这个推断一致。

@@ -6,6 +6,9 @@ agy 默认 agent 带着一大段写代码用的系统提示词和几十个工具
 回答也会往"工程助手"的方向偏）。这里每次调用都用一个精简 agent：
   excludeDefaultComponents: true + tools: []，agent.md 的正文 = 你给的 system 指令。
 实测（2026-11-28，agy 1.5.18）：固定开销约 420 输入 token，system 指令确实生效。
+generate_json 传了 schema 时换成 tools: [finish] 的精简 agent，用 agy 的 --json-schema：
+agy 按 schema 校验 finish 的参数，不合格就让模型在同一轮里重答，结果在 structured_output 里
+（实测 2026-11-29，agy 1.5.20：约 490 输入 token，1 轮完成）。
 
 用法（Python）：
     import sys, os; sys.path.insert(0, os.path.expanduser("~/.claude/skills/agy-api"))
@@ -22,7 +25,7 @@ agy 默认 agent 带着一大段写代码用的系统提示词和几十个工具
     agy_api.py --continue <conversation_id> "接着上次说"
     agy_api.py --meta ...                     # stderr 打印 conversation_id、用量、耗时
 """
-__version__ = "0.1.0"
+__version__ = "0.2.1"
 
 import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile
 from dataclasses import dataclass, field
@@ -47,18 +50,22 @@ class Result:
     num_turns: int = 0
     model: str = ""
     workspace: str = ""   # 这次用的工作目录（里面是自动生成的 agent.md），排查问题用
+    structured: object = None   # 传了 json_schema 且 agy 校验通过时 = structured_output；否则 None
 
 
-def _workspace(system):
+def _workspace(system, structured=False):
     """每种 system 指令一个工作目录（按内容哈希），里面放精简 agent。
-    agy 只在 cwd 的 .agents/agents/ 里找自定义 agent；独立目录也保证不会读到调用方项目里的 AGENTS.md 等文件。"""
-    d = os.path.join(HOME, hashlib.sha256(system.encode()).hexdigest()[:16])
+    agy 只在 cwd 的 .agents/agents/ 里找自定义 agent；独立目录也保证不会读到调用方项目里的 AGENTS.md 等文件。
+    structured=True：agent 只放行 finish 工具（--json-schema 靠它交结果），用另一个目录（哈希里加了标记），
+    这样 agent.md 写一次就不再改，不传 schema 的调用和以前完全一样。"""
+    key = ("finish\0" + system) if structured else system
+    d = os.path.join(HOME, hashlib.sha256(key.encode()).hexdigest()[:16])
     f = os.path.join(d, ".agents", "agents", AGENT, "agent.md")
     if not os.path.exists(f):
         os.makedirs(os.path.dirname(f), mode=0o700, exist_ok=True)
         body = ("---\nname: raw\ndescription: Plain LLM call via agy_api.py. No tools, no default prompt sections.\n"
                 "mainAgent: true\nexcludeDefaultComponents: true\ninheritCustomizations: false\ninheritMcp: false\n"
-                "tools: []\n---\n\n" + system.strip() + "\n")
+                f"tools: [{'finish' if structured else ''}]\n---\n\n" + system.strip() + "\n")
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), suffix=".tmp")   # 线程 / 进程各自一个临时文件
         with os.fdopen(fd, "w") as fh:
             fh.write(body)
@@ -66,11 +73,15 @@ def _workspace(system):
     return d
 
 
-def generate(prompt, system="", model=None, conversation_id=None, timeout=DEFAULT_TIMEOUT, project=None):
+def generate(prompt, system="", model=None, conversation_id=None, timeout=DEFAULT_TIMEOUT, project=None,
+             json_schema=None):
     """一次调用。不传 conversation_id 就是一个全新的对话（和其他调用的上下文互不相通）。
     prompt 走 stdin（stream-json），长度不受命令行参数限制（实测 160KB 正常）。
     conversation_id：接着某次对话继续（system 必须和那次相同，否则找不到同一个 agent）。
-    project：透传 agy 的 --project，只用来在 agy 的历史里归类，不影响隔离。"""
+    project：透传 agy 的 --project，只用来在 agy 的历史里归类，不影响隔离。
+    json_schema：dict，透传 agy 的 --json-schema（agent 换成放行 finish 的那个）。agy 校验通过时
+    Result.structured 是解析好的结果；Result.text 可能含被拒的旧答案，不要拿它当结果。
+    schema 满足不了时 agy 重试几轮后仍报 SUCCESS，只是没有 structured_output（structured 为 None）。"""
     if not os.path.exists(AGY):
         raise AgyError(f"找不到 agy（{AGY}）")
     model = model or DEFAULT_MODEL
@@ -80,7 +91,9 @@ def generate(prompt, system="", model=None, conversation_id=None, timeout=DEFAUL
         cmd += ["--conversation", conversation_id]
     if project:
         cmd += ["--project", project]
-    ws = _workspace(system)
+    if json_schema is not None:
+        cmd.append("--json-schema=" + json.dumps(json_schema, ensure_ascii=False))
+    ws = _workspace(system, structured=json_schema is not None)
     stdin = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
     try:
         p = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
@@ -97,11 +110,14 @@ def generate(prompt, system="", model=None, conversation_id=None, timeout=DEFAUL
             res = ev["result"]
     if res is None:
         raise AgyError(f"没有拿到结果（退出码 {p.returncode}）：{(p.stderr or p.stdout)[-500:]}")
+    if res.get("finished_reason") == "print_timeout":   # agy 超时后仍报 SUCCESS，response 不完整（可能是空的）
+        raise AgyError(f"超时（{timeout}s）")
     if res.get("status") != "SUCCESS":
         raise AgyError(f"agy {res.get('status')}: {res.get('error') or res.get('response')}"[:500])
     return Result(text=res.get("response", ""), conversation_id=res.get("conversation_id", ""),
                   usage=res.get("usage", {}), duration=res.get("duration_seconds", 0.0),
-                  num_turns=res.get("num_turns", 0), model=model, workspace=ws)
+                  num_turns=res.get("num_turns", 0), model=model, workspace=ws,
+                  structured=res.get("structured_output"))
 
 
 def parse_json(text):
@@ -117,29 +133,43 @@ def parse_json(text):
     return json.loads(t[i:j + 1])
 
 
-def _json_instruction(schema):
-    s = "Reply with only one JSON value (no code fence, no other text)"
-    return s + (f" matching this JSON Schema:\n{json.dumps(schema, ensure_ascii=False)}" if schema else ".")
+def _json_instruction():
+    return "Reply with only one JSON value (no code fence, no other text)."
 
 
 def generate_json(prompt, schema=None, system="", model=None, timeout=DEFAULT_TIMEOUT, retries=1, meta=False,
                   project=None):
-    """要求只回 JSON 并解析。不用 agy 的 --json-schema：精简 agent 没有结构化输出组件，会反复重试。
-    解析失败时在同一个对话里让它重答（最多 retries 次）。只检查 schema 顶层的 required 键。
-    meta=True 时返回 (data, Result)。"""
-    r = generate(f"{prompt}\n\n---\n\n{_json_instruction(schema)}", system, model, timeout=timeout, project=project)
+    """返回解析好的 JSON。meta=True 时返回 (data, Result)。
+    有 schema：用 agy 的 --json-schema（agy 自己校验 schema，不合格会在同一轮里让模型重答），
+      prompt 原样发送；没拿到 structured_output 时在同一个对话里再要一次（最多 retries 次）。
+    没有 schema：在 prompt 末尾要求只回 JSON，自己解析；解析失败时同样在同一对话里重答。
+    两种情况都再检查一遍 schema 顶层的 required 键。"""
+    if schema is not None:
+        def ask(p, cid=None):
+            return generate(p, system, model, cid, timeout, project, json_schema=schema)
+        def extract(r):
+            if r.structured is None:
+                raise ValueError("没有调用 finish 交回符合 schema 的结果")
+            return r.structured
+        again = "That reply was not usable ({}). Call the finish tool with a result that matches the schema."
+    else:
+        def ask(p, cid=None):
+            return generate(p, system, model, cid, timeout, project)
+        def extract(r):
+            return parse_json(r.text)
+        again = "That reply was not usable ({}). " + _json_instruction()
+    r = ask(prompt if schema is not None else f"{prompt}\n\n---\n\n{_json_instruction()}")
     for attempt in range(retries + 1):
         try:
-            data = parse_json(r.text)
+            data = extract(r)
             missing = [k for k in (schema or {}).get("required", []) if not isinstance(data, dict) or k not in data]
             if missing:
                 raise ValueError(f"缺少字段 {missing}")
             return (data, r) if meta else data
         except ValueError as e:
             if attempt == retries:
-                raise AgyError(f"JSON 解析失败（{e}）：{r.text[:300]}")
-            r = generate(f"That reply was not usable ({e}). {_json_instruction(schema)}",
-                         system, model, r.conversation_id, timeout, project)
+                raise AgyError(f"JSON 不可用（{e}）：{r.text[:300]}")
+            r = ask(again.format(e), r.conversation_id)
 
 
 class Chat:
@@ -165,7 +195,7 @@ def main():
     ap.add_argument("-m", "--model", default=None, help=f"模型（默认 {DEFAULT_MODEL}；agy models 列出全部）")
     ap.add_argument("--continue", dest="conversation", help="接着这个 conversation_id 继续（system 要和那次一样）")
     ap.add_argument("--json", action="store_true", help="要求只回 JSON，解析后输出")
-    ap.add_argument("--schema", help="JSON Schema 文件（隐含 --json）")
+    ap.add_argument("--schema", help="JSON Schema 文件（隐含 --json；走 agy 的 --json-schema）")
     ap.add_argument("--project", help="agy 的 --project（只用来在 agy 历史里归类）")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     ap.add_argument("--meta", action="store_true", help="stderr 打印 conversation_id / 用量 / 耗时")
