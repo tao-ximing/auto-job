@@ -2,6 +2,7 @@
 //   1. static/index.html 里每段内联脚本都能通过语法检查（曾经因为重复的 const 整页脚本报错）
 //   2. iPhone 和电脑尺寸下页面能启动、列表能画出来、没有脚本报错
 //   3. 投递按钮：ARCHITECTURE.md 5.6 那张表的每种情况，从库里各找一个真实职位，核对按钮文字、地址和打开方式
+//   4. 详情里的「复制」按钮复制完整 JD（多来源的第二个也试）
 //
 // 用法：node checks/ui_check.mjs [http://127.0.0.1:8765]
 import { createRequire } from 'module';
@@ -93,6 +94,41 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
     if (!ios && b.target !== '_blank') problems.push('电脑上应该在新标签页打开');
     if (c.post.source === 'seek' && /\/apply\b/.test(b.href)) problems.push('SEEK 不能链接 /apply（SEEK App 不接管投递页）');
     if (problems.length) fail(`${dev} ${c.name} #${c.id}：${problems.join('；')}`); else ok(`${c.name}  ${b.href.slice(0, 60)}`);
+  }
+  // ── 4. 复制 JD：复制的是完整原文（不是折叠后看到的那段）；第二个来源的按钮在 <summary> 里，点了不展开 ──
+  {
+    const multi = jobs.find(j => (j.sources || '').includes(','));
+    const ids = [multi?.id, ...jobs.slice(0, 30).map(j => j.id)].filter(Boolean);
+    let detail = null;
+    for (const id of ids) {
+      const d = await (await fetch(`${BASE}/api/jobs/${id}`)).json();
+      if (d.postings[0]?.description) { detail = d; if (d.postings.slice(1).some(p => p.description)) break; }
+    }
+    if (!detail) console.log('  - 找不到有 JD 的职位，跳过「复制 JD」');
+    else {
+      const context = await browser.newContext({ ...devices[dev], serviceWorkers: 'block' });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+      const p = await context.newPage();
+      p.on('pageerror', e => pageErrors.push(e.message));
+      await p.route('**/*', r => r.request().method() === 'GET' ? r.continue() : r.abort());
+      try {
+        await p.goto(`${BASE}/?job=${detail.job.id}`);
+        await p.locator('[data-act="jd-copy"][data-i="0"]').click({ timeout: 10000 });
+        await p.waitForTimeout(200);
+        if (await p.evaluate(() => navigator.clipboard.readText()) !== detail.postings[0].description) throw new Error('复制的不是第一个来源的完整 JD');
+        const i = detail.postings.findIndex((x, k) => k > 0 && x.description);
+        if (i > 0) {
+          const btn = p.locator(`[data-act="jd-copy"][data-i="${i}"]`);
+          await btn.scrollIntoViewIfNeeded();
+          await btn.click({ timeout: 5000 });
+          await p.waitForTimeout(200);
+          if (await p.evaluate(() => navigator.clipboard.readText()) !== detail.postings[i].description) throw new Error(`复制的不是第 ${i + 1} 个来源的 JD`);
+          if (await btn.evaluate(b => b.closest('details').open)) throw new Error('点 <summary> 里的复制按钮把 JD 展开了');
+        }
+        ok(`复制 JD（#${detail.job.id}，${i > 0 ? '含第二个来源' : '只有一个来源'}）`);
+      } catch (e) { fail(`${dev} 复制 JD：${e.message.split('\n')[0]}`); }
+      finally { await context.close(); }
+    }
   }
   if (pageErrors.length) fail(`${dev} 脚本报错：${pageErrors.join(' | ')}`);
 }

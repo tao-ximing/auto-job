@@ -567,10 +567,10 @@ function renderDetail(d, keepScroll) {
       <span class="chip ${MAIL_CLS[m.status] || ''}">${STATUS[m.status] || '邮件'}</span> <span class="d-sub" style="font-size:12px">${fmt(m.received_at)} · ${esc(m.from_name || m.from_addr)}</span>
       <div class="s">${esc(m.subject)}</div><div class="sn">${esc(m.snippet)}</div></a>`).join('')}</div>` : ''}
 
-    <div class="sec"><h3>职位描述</h3>
+    <div class="sec"><h3>职位描述${prim.description ? ' <button class="text-btn" style="padding:0" data-act="jd-copy" data-i="0">复制</button>' : ''}</h3>
       <div class="jd" id="jd">${esc(prim.description || '（没有 JD）')}</div>
       <button class="text-btn" data-act="jd">展开全部</button>
-      ${d.postings.slice(1).map(p => `<details style="margin-top:10px"><summary class="d-sub">${SRC[p.source]} · ${esc(p.company)} 的 JD</summary><div class="jd open">${esc(p.description || '（没有 JD）')}</div></details>`).join('')}
+      ${d.postings.slice(1).map((p, i) => `<details style="margin-top:10px"><summary class="d-sub">${SRC[p.source]} · ${esc(p.company)} 的 JD${p.description ? ` <button class="text-btn" style="padding:0" data-act="jd-copy" data-i="${i + 1}">复制</button>` : ''}</summary><div class="jd open">${esc(p.description || '（没有 JD）')}</div></details>`).join('')}
     </div>
 
     <div class="sec"><h3>申请时的问题和回答 <button class="text-btn" style="padding:0" data-act="qa-open">+ 添加</button></h3>
@@ -762,6 +762,12 @@ document.addEventListener('click', async e => {
     case 'more': return moreSheet();
     case 'sheet-close': return closeSheet();
     case 'qa-open': return qaSheet(curId(), false);
+    case 'jd-copy': {   // 复制原文（state.job 里的），不是页面上折叠后的文字
+      e.preventDefault();   // 按钮在 <summary> 里时不要顺便展开 / 收起
+      const p = state.job?.postings[Number(t.dataset.i)];
+      if (!p?.description) return;
+      await copyText(p.description); return toast('已复制 JD');
+    }
     case 'jd': { const jd = $('jd'); jd.classList.toggle('open'); t.textContent = jd.classList.contains('open') ? '收起' : '展开全部'; return; }
     case 'override': {
       const d = await api(`/api/jobs/${curId()}/override`, { value: Number(t.dataset.v) });
