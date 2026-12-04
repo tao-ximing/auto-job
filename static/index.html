@@ -126,6 +126,7 @@ main { min-height: 0; }
 .link-btn .src { font-weight: 600; }
 .link-btn .sm { color: var(--muted); font-size: 13px; flex: 1; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-btn svg { color: var(--accent); width: 18px; height: 18px; }
+.sec .link-btn { background: var(--bg); }   /* 卡片里的按钮（找人内推）换底色，不然和卡片分不出来 */
 .jd { white-space: pre-wrap; font-size: 14.5px; line-height: 1.55; max-height: 280px; overflow: hidden; position: relative; }
 .jd::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 60px; background: linear-gradient(transparent, var(--panel)); }
 .jd.open { max-height: none; }
@@ -302,6 +303,37 @@ const extLink = u => {
   const chrome = s !== '#' && !PLATFORM_HOST.test(new URL(s).hostname);
   return isIOS && chrome ? { href: s.replace(/^https:\/\//i, 'googlechromes://'), target: '' } : { href: s, target: ' target="_blank"' };
 };
+// ── 找人内推：只生成 LinkedIn 人员搜索的链接，程序自己不去 LinkedIn 搜人（账号安全，2026-12-04 用户选的） ──
+// 关键词里的公司名加引号按整个词组匹配；LinkedIn 关键词会匹配资料里任何地方，所以也会搜到在这家公司干过的人。
+// geoUrn 101452733 = 澳大利亚；network S = 二度人脉（有共同好友，可以请人介绍）
+const AU_GEO = '101452733';
+// 公司名末尾的法律后缀和「Australia / ANZ / Group」去掉：资料里一般只写「Accenture」，整个词组「Accenture Australia」会漏掉大部分人。
+// 「… of Australia」是正式名称，不去；去完是空的就用原名。
+function companyName(c) {
+  let s = (c || '').trim(), prev;
+  do { prev = s; s = s.replace(/[\s,]+(pty\.?\s*ltd\.?|pty\.?\s*limited|limited|ltd\.?|inc\.?|llc|plc|\(?(?<!of\s)australia\)?|anz|australia\s*(&|and)\s*new\s*zealand|group)$/i, '').trim(); } while (s && s !== prev);
+  return s || (c || '').trim();
+}
+function peopleSearch(company, extra, network) {
+  const q = new URLSearchParams({ keywords: `"${company}"${extra ? ' ' + extra : ''}`, geoUrn: JSON.stringify([AU_GEO]), origin: 'FACETED_SEARCH' });
+  if (network) q.set('network', JSON.stringify(network));
+  return 'https://www.linkedin.com/search/results/people/?' + q.toString().replace(/\+/g, '%20');   // 空格用 %20（LinkedIn 自己的链接也这样）
+}
+function referralHtml(j, postings) {
+  const company = companyName(j.company);
+  if (!company) return '';
+  const agency = postings.length > 0 && postings.every(p => p.is_agency);
+  const items = [
+    ['二度人脉', '有共同好友，可以请人介绍', peopleSearch(company, '', ['S'])],
+    ['工程师', '同行，适合直接请内推', peopleSearch(company, '(engineer OR developer)')],
+    ['招聘 / HR', 'recruiter、talent acquisition', peopleSearch(company, '(recruiter OR "talent acquisition")')],
+  ];
+  return `<div class="sec"><h3>找人内推</h3>
+    ${agency ? '<div class="d-sub" style="margin-bottom:6px">这是中介发的帖子，下面搜的是中介公司的人，不是招人的公司。</div>' : ''}
+    <div class="links" style="margin-top:0">${items.map(([label, sm, url]) => { const l = extLink(url);
+      return `<a class="link-btn" data-ref="1" href="${esc(l.href)}"${l.target} rel="noopener"><span class="src">${label}</span><span class="sm">${sm}</span>${ICON.ext}</a>`; }).join('')}</div>
+    <div class="d-sub" style="margin-top:6px">在 LinkedIn 搜「${esc(company)}」、澳大利亚的人（也会搜到以前在这里工作过的）。</div></div>`;
+}
 // 请求都带超时：手机走 4G + Tailscale 时连接偶尔会卡住，没有超时的话页面会一直等、看起来像整个 App 卡死
 async function api(path, body) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), body ? 20000 : 15000);
@@ -552,6 +584,7 @@ function renderDetail(d, keepScroll) {
     <div class="facts">${facts.map(([k, v]) => `<div class="fact"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>
     <div class="links">${d.postings.map(p => { const l = extLink(applyUrl(p)); return `<a class="link-btn" href="${esc(l.href)}"${l.target} rel="noopener">
       <span class="src">${p.extra?.quick_apply ? `一键投（${SRC[p.source]}）` : p.extra?.apply_url ? '去官网投递' : `在 ${SRC[p.source]} 打开`}</span><span class="sm">${esc(p.company)}${p.is_agency ? '（中介）' : ''}</span>${ICON.ext}</a>`; }).join('')}</div>
+    ${referralHtml(j, d.postings)}
 
     ${rejects.length || j.filter_override ? `<div class="sec warn">
       <h3 style="color:inherit">${j.filter_override ? '已手动放行' : '被过滤'}</h3>

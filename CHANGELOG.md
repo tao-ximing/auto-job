@@ -17,6 +17,21 @@
 
 ---
 
+## Find people to ask for a referral: LinkedIn people-search links in the job detail
+2026-12-04 · 
+- 起因：用户说海投没用，要加公司里的人求内推，希望在职位里直接给出 LinkedIn 上可以加的人。
+- 改了什么：详情里投递按钮下面加「找人内推」，三个 LinkedIn 人员搜索链接：二度人脉、工程师、招聘 / HR，都限定这家公司（关键词）和澳大利亚。程序本身不访问 LinkedIn，点开后在 LinkedIn 里自己挑人加。公司名去掉 Pty Ltd、Australia、Group 等后缀再搜（「Accenture Australia」→「Accenture」）。所有来源都是中介帖时提示搜到的是中介的人。卡片里的按钮换了底色。
+- 文件：`static/index.html`（`AU_GEO`、`companyName`、`peopleSearch`、`referralHtml`、`renderDetail`、`.sec .link-btn` 样式）、`checks/ui_check.mjs`（新增「找人内推」检查）、`ARCHITECTURE.md`（第 2 节、第 8 节「网页」、第 9 节「网页 / iPhone」、第 10 节）、`CHANGELOG.md`（放弃方案表加一行）。
+- 数据：无。只改了静态页面，不用重启服务。
+- 验证：
+  - `node checks/ui_check.mjs` 对正式服务跑，iPhone 13 和桌面 Chrome 都通过：公司名清理 10 种写法（含「Commonwealth Bank of Australia」不变、只有「Australia」时保留原名）；普通职位 #1169（Accenture Australia → Accenture）三个链接的路径、关键词、`geoUrn`、只有第一个带 `network`、电脑上新标签页打开；中介帖 #1204 有提示，普通职位没有。
+  - iPhone 尺寸截图看过版面。
+  - 提交前（2026-12-05）单独用这次提交里的 `ui_check.mjs` 对正式服务再跑一遍：全部通过。
+  - 澳大利亚的 geoUrn 101452733 来自网上的第三方资料（Captain Data 帮助文档、GitHub gist），没有登录 LinkedIn 实际点开验证。
+- 遗留：
+  - 没有在真的 LinkedIn 账号里点开过这些链接，搜索结果好不好、iPhone 上会不会进 LinkedIn App 都待确认。
+  - 只按关键词匹配公司名，没用 LinkedIn 的公司 id（`currentCompany`）：库里没有公司 id，要拿就得去 LinkedIn 抓。名字很普通的公司（如 Salt）会搜到不相干的人。
+
 ## Copy a job's JD with one tap from the detail panel
 2026-12-04 · 
 - 起因：用户要求给 JD 加一键复制。
@@ -54,6 +69,7 @@
 | 按 `quick_apply` 标记决定投递链接跳不跳 Chrome | 2026-11-27 | 老帖子没有这个标记就判错。现在按链接去向决定 |
 | SEEK 一键投链接投递页 `/job/<id>/apply` | 2026-11-27 | SEEK App 的通用链接排除了 `/job/*/apply`，iPhone 上只会开内嵌浏览器 |
 | `tools: []` 的精简 agy agent + `--json-schema` | 2026-11-26 | `--json-schema` 靠 agy 的 `finish` 工具交结果，`tools: []` 没有它，会反复重试 4 轮后放弃。当时以为精简 agent 都不能用；`agy_api` 0.2.0 改成 `tools: [finish]` 就能用，现在打分用的就是这种（见下面 2026-11-30 那条） |
+| 程序自己去 LinkedIn 搜这家公司的人，直接列出姓名和主页（找内推） | 2026-12-04 用户选择不做 | LinkedIn 对人员搜索盯得最紧，用抓取账号自动搜有被限制 / 封号的风险，免费账号每月还有搜索次数上限；用户以账号安全为先。改为只生成搜索链接，自己点开挑人。也没选「搜索引擎查 site:linkedin.com/in」：结果不全、常过时，还要搜索 API |
 | 整轮抓完才统一打分 | 2026-11-26 | LinkedIn 一轮 7–10 分钟，新职位要等很久才有分数。改成后台边抓边打 |
 | 底部弹层用 JS 跟手指（touchmove 改 transform） | 2026-11-25 | 几种调法在 iPhone 上都发涩（每帧等主线程、Safari 网页限 60 帧）。改用原生 scroll-snap |
 | LinkedIn remote 参数 `f_WT=2`、关键词里写 "remote" | 2026-11-23 | `f_WT=2` 被新版页面删掉；关键词只是相关度加权。改用 `f_SAL` + 卡片地点筛 |

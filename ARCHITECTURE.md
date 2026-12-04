@@ -102,7 +102,7 @@
 | `docs_check.py` | 检查 | 本文档和代码逐项对比；篇幅提醒（本文档超过 1000 行、第 12 节某个子系统超过 150 行时提示拆到 `docs/<子系统>.md`，原处留一行索引；联动清单和第 9 节始终留在本文档） | 提交前钩子、手动 |
 | `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
 | `test_rules.py` | 测试（不进 git） | 依赖个人 `filters.toml` 的测试 | `python3 -m unittest test_rules` |
-| `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况、复制 JD（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
+| `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况、复制 JD、找人内推链接（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
 | `hooks/pre-commit` | git 钩子 | 改了非 `*.md` 文件必须同时改 CHANGELOG.md；对暂存区快照跑 `docs_check.py` | `git config core.hooksPath hooks` |
 | `hooks/commit-msg` | git 钩子 | 提交标题必须是 CHANGELOG.md 里的一个 `## 标题` 行 | 同上 |
 
@@ -575,7 +575,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | **打分 / 排序** | `score.TRACKS` / `SCHEMA` / `RANK_SQL` / `Background`；`db.WAITING_SQL` / `ACTIVE_SQL`；`web.list_jobs`；`run.take_new` / `notify_phone` / `HIGH_SCORE`；网页 `TRACK` / `scoreCls` / `fitHtml`；`~/job-match/AGENTS.md` | `docs_check.py` 通过；`test_core` 的后台打分测试（包括"最后一刻进来的职位"）和 `HideUnscored`（列表、数字、推送用同一个条件，不会一直藏着，也不漏推）；改了 AGENTS.md 后 `python3 score.py --rescore` |
 | **agy 调用方式** | `score.score_one` / `check`、`agy_api.py`（副本，源头 `~/agy-plugin-cc`） | 一次调用通常 1 轮（`num_turns=1`）、约 5k token；带 `--json-schema`、agent 是 `tools: [finish]`、结果取 `structured_output`；超时只调用一次，错误信息是「超时（Ns）」；system 是 AGENTS.md 全文；`test_core.ScoreOne` 通过。**改 `agy_api.py` 先改源仓库**，再整个覆盖过来，并更新源仓库 ARCHITECTURE.md 第 5 节的版本 |
 | **过滤规则** | `filters.toml` + `filters.example.toml`（`load_filters` 要求所有段都在）、`rules.evaluate`、网页 `RULE` | `docs_check.py` 通过；改完 `python3 ingest.py --refilter`。**`[gmail] extra_ignore_subject` 是 `gmail_sync` 导入时读的**，`--refilter` 管不到，下次进程启动才生效 |
-| **网页 `static/index.html`** | 全部；请求序号 `detailSeq` / `listSeq` / `pickSeq` 和 `curId()` | `node checks/ui_check.mjs`（脚本语法、页面启动无报错、投递链接、复制 JD）。新的异步请求要考虑"响应回来时用户已经换了职位 / 换了搜索词"（第 11 节列了现有的漏洞）。不用重启服务（每次请求都从磁盘读），已打开的 PWA 会因为 `ver` 变化自动重新加载 |
+| **网页 `static/index.html`** | 全部；请求序号 `detailSeq` / `listSeq` / `pickSeq` 和 `curId()` | `node checks/ui_check.mjs`（脚本语法、页面启动无报错、投递链接、复制 JD、找人内推链接）。新的异步请求要考虑"响应回来时用户已经换了职位 / 换了搜索词"（第 11 节列了现有的漏洞）。不用重启服务（每次请求都从磁盘读），已打开的 PWA 会因为 `ver` 变化自动重新加载 |
 | **`web.py`** | | `systemctl --user restart auto-job-web.service` |
 | **网页自动刷新 / 版本检查** | `web.summary` 的 `ver`、网页 `loadSummary`（有输入框焦点、开着弹层时不重新加载）、`static/sw.js`（不缓存） | 已经开着的页面在页面文件修改后下一次刷新数据时重新加载，且只加载一次。`ver` 是整秒的修改时间，同一秒内的两次修改只算一次 |
 | **底部弹层 / 列表手势** | 网页 `openSheet` / `closeSheet` / `sheetState`、`#sheetWrap`、`touching` / `renderPending` | 关闭时 `#sheetWrap` 必须 `display:none`；手指按着时不重画列表 |
@@ -621,6 +621,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - 待处理视图里手指按着时不重画列表（重画会让 `touchend` 发到脱离页面的节点上，卡片卡在半路）。
 - 打开详情、加载列表用请求序号（`detailSeq` / `listSeq`），只用最后一次请求的响应；详情里的操作一律作用到屏幕上显示的那个职位（`curId()`）。`pickSeq` 只区分不同的"选职位"弹层，同一弹层里连续搜索没有保护；`refreshAll`、`setStatus`、`saveNotes` 的响应也不检查用户是否已经换了职位（第 11 节）。
 - 详情里「职位描述」标题旁和每个其他来源的 JD 折叠标题里有「复制」（`data-act="jd-copy"`）：复制的是 `state.job.postings[i].description` 原文，不是页面上折叠后的文字；没有 JD 的来源不显示按钮。`<summary>` 里的按钮要 `preventDefault`，否则点复制会顺便展开 / 收起。复制走 `copyText`（剪贴板 API，失败时退回 `execCommand('copy')`）。
+- 详情里「找人内推」（`referralHtml`）只**生成** LinkedIn 人员搜索链接（`/search/results/people/`），程序不去 LinkedIn 搜人：自动搜人最容易被限制 / 封号，免费账号还有每月搜索次数上限（2026-12-04 用户选的）。三个链接：二度人脉（`network=["S"]`）、工程师（`(engineer OR developer)`）、招聘 / HR（`(recruiter OR "talent acquisition")`），都是关键词 `"<公司名>"` + 澳大利亚（`geoUrn=["101452733"]`，`AU_GEO`）。公司名先用 `companyName` 去掉末尾的法律后缀和 Australia / ANZ / Group（`… of Australia` 不去）：整个词组「Accenture Australia」加引号会漏掉只写「Accenture」的人。关键词匹配资料里任何地方，所以也会搜到以前在这家公司的人。所有来源都是中介帖时加一行提示（搜到的是中介的人）。链接走 `extLink`，linkedin.com 在 iPhone 上不转 Chrome。
 - 所有请求有超时（查看 15 秒、修改 20 秒；只管到收到响应头为止，读响应体时已经不计时）；点开职位时详情立刻打开、显示加载中。
 - 投递链接按去向决定怎么打开（5.6）；SEEK 一键投不能链接 `/apply`。
 - 撤销带 `expect`，状态已被别处改过时不覆盖（但见第 6 节：不是原子的）。
@@ -641,7 +642,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | 文档和代码对得上 | `python3 docs_check.py` |
 | 核心测试（不依赖个人规则） | `python3 -m unittest test_core` |
 | 全部测试（依赖本机 `filters.toml`） | `python3 -m unittest test_rules` |
-| 网页脚本语法 + 页面启动 + 投递链接 + 复制 JD | 服务在跑时 `node checks/ui_check.mjs [http://127.0.0.1:8765]` |
+| 网页脚本语法 + 页面启动 + 投递链接 + 复制 JD + 找人内推链接 | 服务在跑时 `node checks/ui_check.mjs [http://127.0.0.1:8765]` |
 | 用测试库看网页 | 复制一份库：`sqlite3 jobs.db ".backup /tmp/x.db"`，然后 `AUTO_JOB_DB=/tmp/x.db AUTO_JOB_BLOCKED=/tmp/b.json python3 web.py 8799`（注意 3.4 节：推送、Gmail 仍是真的） |
 | 无界面浏览器里测手势 | 用 CDP `Input.dispatchTouchEvent` 逐步发 touchStart/Move/End；`Input.synthesizeScrollGesture` 在无界面 Chrome 里不触发滚动 |
 | 从本机访问 tailnet 地址 | `curl --resolve <域名>:8443:<本机 tailnet IP> https://<域名>:8443/` |

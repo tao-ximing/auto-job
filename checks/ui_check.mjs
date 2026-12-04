@@ -3,6 +3,7 @@
 //   2. iPhone 和电脑尺寸下页面能启动、列表能画出来、没有脚本报错
 //   3. 投递按钮：ARCHITECTURE.md 5.6 那张表的每种情况，从库里各找一个真实职位，核对按钮文字、地址和打开方式
 //   4. 详情里的「复制」按钮复制完整 JD（多来源的第二个也试）
+//   5. 详情里「找人内推」的三个 LinkedIn 人员搜索链接、公司名清理，中介帖的提示
 //
 // 用法：node checks/ui_check.mjs [http://127.0.0.1:8765]
 import { createRequire } from 'module';
@@ -128,6 +129,40 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
         ok(`复制 JD（#${detail.job.id}，${i > 0 ? '含第二个来源' : '只有一个来源'}）`);
       } catch (e) { fail(`${dev} 复制 JD：${e.message.split('\n')[0]}`); }
       finally { await context.close(); }
+    }
+  }
+  // ── 5. 找人内推：三个 LinkedIn 人员搜索链接（公司名去掉 Pty Ltd 等后缀、澳大利亚、第一个只要二度人脉）；全是中介帖时有提示 ──
+  {
+    const pick = async pred => { for (const j of jobs.slice(0, 200)) { const d = await (await fetch(`${BASE}/api/jobs/${j.id}`)).json(); if (pred(d)) return d; } };
+    const samples = [['普通职位', await pick(d => d.job.company && d.postings.some(p => !p.is_agency))],
+                     ['中介帖', await pick(d => d.job.company && d.postings.length && d.postings.every(p => p.is_agency))]];
+    const NAMES = [['Accenture Australia', 'Accenture'], ['Canva Pty Ltd', 'Canva'], ['Gallagher Group', 'Gallagher'], ['NCS Group Australia', 'NCS'],
+                   ['Telstra Group Limited', 'Telstra'], ['Commonwealth Bank of Australia', 'Commonwealth Bank of Australia'],
+                   ['Microsoft (Australia)', 'Microsoft'], ['Australia', 'Australia'], ['Salt', 'Salt'], ['Deloitte Australia & New Zealand', 'Deloitte']];
+    if (await page.evaluate(() => typeof companyName === 'function')) {
+      const bad = [];
+      for (const [raw, want] of NAMES) { const got = await page.evaluate(c => companyName(c), raw); if (got !== want) bad.push(`「${raw}」→「${got}」，应该是「${want}」`); }
+      if (bad.length) fail(`${dev} 公司名清理：${bad.join('；')}`); else ok(`公司名清理（${NAMES.length} 种写法）`);
+    } else fail(`${dev} 页面里没有 companyName`);
+    for (const [name, d] of samples) {
+      if (!d) { console.log(`  - 找人内推：库里没有「${name}」，跳过`); continue; }
+      await page.goto(`${BASE}/?job=${d.job.id}`);
+      await page.waitForSelector('[data-ref]', { timeout: 10000 }).catch(() => {});
+      const links = await page.$$eval('[data-ref]', a => a.map(x => ({ href: x.getAttribute('href'), target: x.getAttribute('target') })));
+      const note = await page.evaluate(() => document.querySelector('#dBody').innerText.includes('这是中介发的帖子'));
+      const company = await page.evaluate(c => companyName(c), d.job.company);
+      const problems = [];
+      if (links.length !== 3) problems.push(`应该有 3 个链接，实际 ${links.length} 个`);
+      links.forEach((l, i) => {
+        const u = new URL(l.href);
+        if (u.origin + u.pathname !== 'https://www.linkedin.com/search/results/people/') problems.push(`第 ${i + 1} 个不是 LinkedIn 人员搜索：${l.href}`);
+        if (!u.searchParams.get('keywords')?.startsWith(`"${company}"`)) problems.push(`第 ${i + 1} 个关键词不是公司名「${company}」`);
+        if (u.searchParams.get('geoUrn') !== '["101452733"]') problems.push(`第 ${i + 1} 个没限定澳大利亚`);
+        if ((u.searchParams.get('network') === '["S"]') !== (i === 0)) problems.push(`只有第 1 个应该限定二度人脉（第 ${i + 1} 个不对）`);
+        if (!ios && l.target !== '_blank') problems.push('电脑上应该在新标签页打开');
+      });
+      if (note !== (name === '中介帖')) problems.push(note ? '不是中介帖却显示了中介提示' : '中介帖没有提示');
+      if (problems.length) fail(`${dev} 找人内推 ${name} #${d.job.id}：${problems.join('；')}`); else ok(`找人内推 ${name} #${d.job.id}（${company}）`);
     }
   }
   if (pageErrors.length) fail(`${dev} 脚本报错：${pageErrors.join(' | ')}`);
