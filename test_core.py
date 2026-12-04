@@ -201,18 +201,114 @@ class PushNewJobs(unittest.TestCase):
         ing.add(post(source_id="90", url="https://au.seek.com/job/90", company="Live Co", title="AI Engineer")); c.commit()
         ing.add(post(source_id="91", url="https://au.seek.com/job/91", company="Rejected Co", title="ML Engineer",
                      description="Different job entirely. " * 30)); c.commit()
+        c.execute("UPDATE jobs SET llm_score=70")   # 打上分的才显示 / 推送
         c.execute("UPDATE jobs SET status='closed' WHERE company='Rejected Co'"); c.commit()
         self.assertEqual(run.count_new(c, t0), 1)
         with mock.patch("push.send_all") as send:
-            run.notify_phone(c, t0, run.count_new(c, t0), [])
+            run.notify_phone(c, t0, [])
         title, body = send.call_args.args[1:3]
         self.assertTrue(title.startswith("1 个新职位"))
         self.assertIn("Live Co", body)
         self.assertNotIn("Rejected Co", body)
         c.execute("UPDATE jobs SET status='closed'"); c.commit()
         with mock.patch("push.send_all") as send:
-            run.notify_phone(c, t0, run.count_new(c, t0), [])
+            run.notify_phone(c, t0, [])
         send.assert_not_called()
+
+
+class HideUnscored(unittest.TestCase):
+    """还在等打分的职位先不显示、不推送；但不能一直藏着，也不能漏推。"""
+
+    def setUp(self):
+        self.path = os.path.join(_TMP, f"hide-{self.id()}.db")
+        self.c = connect(self.path)
+        self.ing = Ingestor(self.c)
+
+    def tearDown(self):
+        self.c.close()
+
+    def add(self, n, minutes_ago=0, **cols):
+        self.ing.add(other_post(n))
+        jid = self.c.execute("SELECT max(id) FROM jobs").fetchone()[0]
+        cols["created_at"] = self.ago(minutes_ago)
+        cols["filtered"] = cols.get("filtered", 0)
+        self.c.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in cols)} WHERE id=?", (*cols.values(), jid))
+        self.c.commit()
+        return jid
+
+    @staticmethod
+    def ago(minutes):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+
+    def push(self, t0):
+        """跑一次推送，返回推送的 (标题, 正文)，没推就是 None。"""
+        import run
+        from unittest import mock
+        with mock.patch("push.send_all") as send:
+            run.notify_phone(self.c, t0, [])
+        return send.call_args.args[1:3] if send.called else None
+
+    def test_list_and_badge(self):
+        import web
+        W = db.SCORE_WAIT_MIN
+        cases = [   # (说明, 入库多少分钟前, 列, 待处理里该不该显示)
+            ("刚入库、没分", 0, {}, False),
+            ("等了很久但没到时间", W - 2, {}, False),
+            ("等太久了还没分：照样显示", W + 2, {}, True),
+            ("刚入库、有分", 0, {"llm_score": 50}, True),
+            ("0 分也算有分", 0, {"llm_score": 0}, True),
+            ("没分，但手动放行了", 0, {"filter_override": 1}, True),
+            ("没分，但标了想投", 0, {"status": "shortlisted"}, True),
+            ("有分，但被过滤了", 0, {"llm_score": 50, "filtered": 1}, False),
+            ("有分，但已经不投", 0, {"llm_score": 50, "status": "skipped"}, False),
+        ]
+        want = {}
+        for n, (name, ago, cols, shown) in enumerate(cases, 100):
+            want[self.add(n, ago, **cols)] = (name, shown)
+        got = {j["id"] for j in web.list_jobs(self.c, "active", "", "")}
+        for jid, (name, shown) in want.items():
+            with self.subTest(name):
+                self.assertEqual(jid in got, shown)
+        self.assertEqual(web.summary(self.c)["views"]["active"], len(got))   # 标签上的数字和列表一致
+        self.assertEqual({j["id"] for j in web.list_jobs(self.c, "all", "", "")}, set(want))   # 「全部」里都还在
+        waiting = {r["id"] for r in score._rows(self.c, "pending")}
+        self.assertTrue({j for j, (n, _) in want.items() if n.startswith("刚入库、没分")} <= waiting)   # 藏着的照样要打分
+
+    def test_late_score_is_pushed_once(self):
+        t0 = self.ago(1)
+        jid = self.add(200)
+        self.assertIsNone(self.push(t0))                       # 第一轮打分失败：不显示，也不推
+        t1 = self.ago(-1)                                      # 下一轮开始得比入库晚
+        self.assertIsNone(self.push(t1))                       # 还没打上：继续记着
+        self.c.execute("UPDATE jobs SET llm_score=80 WHERE id=?", (jid,)); self.c.commit()
+        title, body = self.push(t1)
+        self.assertTrue(title.startswith("1 个新职位"))
+        self.assertIn("Other200 Co", body)
+        self.assertIsNone(self.push(t1))                       # 只推一次
+
+    def test_never_scored_is_pushed_after_wait(self):
+        jid = self.add(210)
+        self.assertIsNone(self.push(self.ago(1)))
+        t1 = self.ago(-1)
+        old = self.ago(db.SCORE_WAIT_MIN + 1)                  # 时间过去了：created_at 和记下的键一起改
+        self.c.execute("UPDATE jobs SET created_at=? WHERE id=?", (old, jid))
+        self.c.execute("UPDATE kv SET value=? WHERE key='push_held'", (f'["{jid}|{old}"]',)); self.c.commit()
+        self.assertIn("Other210 Co", self.push(t1)[1])
+        self.assertIsNone(self.push(t1))
+
+    def test_held_job_dropped_when_no_longer_pending(self):
+        jid = self.add(220)
+        self.assertIsNone(self.push(self.ago(1)))
+        self.c.execute("UPDATE jobs SET status='closed', llm_score=80 WHERE id=?", (jid,)); self.c.commit()
+        t1 = self.ago(-1)
+        self.assertIsNone(self.push(t1))
+        self.assertEqual(self.c.execute("SELECT value FROM kv WHERE key='push_held'").fetchone()[0], "[]")
+
+    def test_reused_id_not_pushed_as_held(self):
+        jid = self.add(230)
+        self.assertIsNone(self.push(self.ago(1)))
+        self.c.execute("UPDATE jobs SET created_at=?, llm_score=80 WHERE id=?", (self.ago(30), jid)); self.c.commit()   # 同一个 id，另一个职位
+        self.assertIsNone(self.push(self.ago(-1)))
 
 
 if __name__ == "__main__":

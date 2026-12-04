@@ -60,7 +60,7 @@
 补充：
 - `--only seek|linkedin|gmail` 只跑对应的步骤（`--only gmail` 不启动后台打分）。
 - 没有 `token.json` 时 Gmail 两个入口都直接跳过。
-- "本轮新职位"按 `jobs.created_at >= t0` 且 `run.NEW_SQL`（没被过滤、状态 new / shortlisted，和网页「待处理」`web.VIEWS["active"]` 一致，`test_core.PushNewJobs` 断言两者相同）统计：拒信补抓回来、入库就是 closed 的职位不算新职位，只出现在被拒那条推送里；抓取进行中邮件检查建的这类职位也不会被整轮再算一次。"本轮错误"按 `runs.started_at >= t0` 统计。
+- "本轮新职位"按 `run.UNPUSHED_SQL`（这一轮入库的，加上以前推送时还在等打分、记在 `kv.push_held` 里的）且 `run.NEW_SQL`（= `db.ACTIVE_SQL`，和网页「待处理」`web.VIEWS["active"]` 同一个，`test_core.PushNewJobs` 断言两者相同）统计。推送时 `run.take_new` 在一个 `BEGIN IMMEDIATE` 事务里取出要推的、把还在等打分的写回 `kv.push_held`，提交之后才发推送；这些职位等能显示了由之后的某次推送补推一次。没带 `--notify` 的手动运行不推送，也不更新 `push_held`。拒信补抓回来、入库就是 closed 的职位不算新职位，只出现在被拒那条推送里；抓取进行中邮件检查建的这类职位也不会被整轮再算一次。"本轮错误"按 `runs.started_at >= t0` 统计。
 - 只有新邮件（被拒 / 笔试 / 面试 / Offer）、没有新职位也没出错时，整轮也会推一条邮件通知（`notify_mail`）。
 
 顺序背后的真实约束（不是"必须这个顺序"，而是这些条件不能破）：
@@ -100,7 +100,7 @@
 | `static/index.html` | 前端 | 单文件 PWA（原生 JS） | 浏览器 |
 | `static/sw.js` | 前端 | service worker：**只**收推送、点通知打开页面，不缓存 | 浏览器 |
 | `docs_check.py` | 检查 | 本文档和代码逐项对比；篇幅提醒（本文档超过 1000 行、第 12 节某个子系统超过 150 行时提示拆到 `docs/<子系统>.md`，原处留一行索引；联动清单和第 9 节始终留在本文档） | 提交前钩子、手动 |
-| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
+| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
 | `test_rules.py` | 测试（不进 git） | 依赖个人 `filters.toml` 的测试 | `python3 -m unittest test_rules` |
 | `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
 | `hooks/pre-commit` | git 钩子 | 改了非 `*.md` 文件必须同时改 CHANGELOG.md；对暂存区快照跑 `docs_check.py` | `git config core.hooksPath hooks` |
@@ -319,6 +319,7 @@
 |---|---|---|
 | `gmail_history_id` | Gmail 增量同步游标 | `gmail_sync.sync`、`run.gmail_poll` |
 | `gmail_last_ok` | 上次同步成功的 Unix 时间；history 过期时按它回补 | `gmail_sync.sync` |
+| `push_held` | 推送时还在等打分、还没推过的职位，JSON 数组，每项是 `"id\|created_at"` | `run.take_new` |
 | `profile` | 「我的」页内容 JSON 数组 `[{group, label, value}]` | 网页 |
 | `failure_push:<单元名>` | 上次崩溃推送的 Unix 时间 | `notify_failure.py` |
 
@@ -405,7 +406,7 @@
 | `closed` | 已关闭 | 已结束 | 是 |
 
 视图（`web.VIEWS`，网页 `VIEW_OF`）：
-- 待处理 `active`：`filtered=0` 且 new / shortlisted。
+- 待处理 `active`（`db.ACTIVE_SQL`）：`filtered=0` 且 new / shortlisted，**去掉还在等打分的**（`db.WAITING_SQL`：状态 new、没分、没手动放行、入库不到 `SCORE_WAIT_MIN` = 90 分钟）。满 90 分钟还没分的照样显示。等待期间只在「全部」里能看到。
 - 进行中 `pipeline`：applied / assessment / interview / offer，**不看 filtered**（投了说明你决定要它）。
 - 已结束 `closed`：`filtered=0` 且 skipped / rejected / closed。
 - 已过滤 `filtered`：`filtered=1` 且不在进行中。
@@ -444,8 +445,8 @@
 | `cross_stack` | 跨栈 | Java / PHP / Salesforce / SAP / 移动端… |
 
 - 排序分 `score.RANK_SQL`：`llm_score`，`swe` 类且没有任何一条一键投帖子的减 `SWE_PENALTY=25`。SQL 表达式，**表别名必须是 `j`**；改它不用重打分。网页列表和推送共用。
-- 排序按每个职位自己的状态决定（`web.list_jobs`）：状态是 new / shortlisted 的按排序分从高到低，**没打分的排最前**（`NULLS FIRST`，不埋掉），同分按发布时间；其他状态按最近活动时间。「全部」「已过滤」视图里也是这样。
-- 网页：卡片显示分数 + 类别，没打分的待处理职位显示「待打分」；分数颜色 ≥70 绿、≥45 灰、其余红（`scoreCls`）；详情「匹配度」一节列理由、风险、硬缺口、小缺口。
+- 排序按每个职位自己的状态决定（`web.list_jobs`）：状态是 new / shortlisted 的按排序分从高到低，**没打分的排最前**（`NULLS FIRST`，不埋掉；「待处理」里只有不用等打分的才会没分，见 5.1 的视图），同分按发布时间；其他状态按最近活动时间。「全部」「已过滤」视图里也是这样。
+- 网页：卡片显示分数 + 类别，没打分的显示「待打分」（「待处理」里只有满 90 分钟还没分、手动放行或标了想投的才会出现）；分数颜色 ≥70 绿、≥45 灰、其余红（`scoreCls`）；详情「匹配度」一节列理由、风险、硬缺口、小缺口。
 - 推送标题里的「N 个 60 分以上」：`run.HIGH_SCORE = 60`。
 - agy 调用实测（2026-11-26）：1 轮、约 5k token、10–16 秒。改用 `agy_api` 后（2026-11-28，1 个职位）：1 轮、5376 token（输入 4595）、10 秒。`agy_api` 0.2.0 + `--json-schema`（2026-11-30，agy 1.5.20，职位 #640）：1 轮、4949 token（输入 3997）、16.3 秒。代码里没有断言，换模型或 agy 升级后可能变。
 - 每个职位一个新对话（不带 conversation_id），职位之间上下文不相通。`score.SCHEMA` 经 `--json-schema` 传给 agy，agy 按它校验，不合格就让模型在同一轮里重答；结果取 `structured_output`，**不取 `response`**（重试过时它含被拒的旧答案）。没有 `structured_output`（agy 这时仍报 `SUCCESS`）或缺字段时，`agy_api.generate_json` 在同一对话里再要一次，还不行就抛 `AgyError`、这个职位记失败，所以偶尔一个职位用两次调用。**超时不重答**：agy 到了 `--print-timeout`（`score.TIMEOUT`，240 秒）仍报 `SUCCESS`，只有 `finished_reason: "print_timeout"` 说明是超时；`agy_api`（0.2.1 起）看到它就抛 `AgyError("超时（Ns）")`，这个职位记失败。agy 调用全部带 `--project auto-job`（只用来在 agy 历史里归类）。
@@ -571,7 +572,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | **挂在职位上的新数据**（新表 / 新列带 job_id） | `ingest.merge_jobs`（改挂 / 合并）、`ingest.rebuild` 的拒绝条件、`web.job_detail` | 合并两个职位后数据不丢；`rebuild` 在有这类数据时拒绝 |
 | **合并 / 删除职位** | `ingest.merge_jobs`、`score._save` / `Background._seen`（按 id + created_at）、所有拿着 job id 做异步工作的地方 | SQLite 会复用被删掉的最大 id：异步写回时必须核对不是另一个职位（`test_core.BackgroundScorer.test_reused_job_id_not_overwritten`） |
 | **同一条数据可能同时被自动任务和手动操作修改** | `email_lookup.run`（先查再入库再关联）、`web` 的手动关联 / 忽略 / 合并（先查后写）、撤销的 `expect` | 目前都不是原子的（第 11 节）。改这些路径时要考虑"手动操作落在中间"会不会被覆盖 |
-| **打分 / 排序** | `score.TRACKS` / `SCHEMA` / `RANK_SQL` / `Background`；`web.list_jobs`；`run.notify_phone` / `HIGH_SCORE`；网页 `TRACK` / `scoreCls` / `fitHtml`；`~/job-match/AGENTS.md` | `docs_check.py` 通过；`test_core` 的后台打分测试（包括"最后一刻进来的职位"）；改了 AGENTS.md 后 `python3 score.py --rescore` |
+| **打分 / 排序** | `score.TRACKS` / `SCHEMA` / `RANK_SQL` / `Background`；`db.WAITING_SQL` / `ACTIVE_SQL`；`web.list_jobs`；`run.take_new` / `notify_phone` / `HIGH_SCORE`；网页 `TRACK` / `scoreCls` / `fitHtml`；`~/job-match/AGENTS.md` | `docs_check.py` 通过；`test_core` 的后台打分测试（包括"最后一刻进来的职位"）和 `HideUnscored`（列表、数字、推送用同一个条件，不会一直藏着，也不漏推）；改了 AGENTS.md 后 `python3 score.py --rescore` |
 | **agy 调用方式** | `score.score_one` / `check`、`agy_api.py`（副本，源头 `~/agy-plugin-cc`） | 一次调用通常 1 轮（`num_turns=1`）、约 5k token；带 `--json-schema`、agent 是 `tools: [finish]`、结果取 `structured_output`；超时只调用一次，错误信息是「超时（Ns）」；system 是 AGENTS.md 全文；`test_core.ScoreOne` 通过。**改 `agy_api.py` 先改源仓库**，再整个覆盖过来，并更新源仓库 ARCHITECTURE.md 第 5 节的版本 |
 | **过滤规则** | `filters.toml` + `filters.example.toml`（`load_filters` 要求所有段都在）、`rules.evaluate`、网页 `RULE` | `docs_check.py` 通过；改完 `python3 ingest.py --refilter`。**`[gmail] extra_ignore_subject` 是 `gmail_sync` 导入时读的**，`--refilter` 管不到，下次进程启动才生效 |
 | **网页 `static/index.html`** | 全部；请求序号 `detailSeq` / `listSeq` / `pickSeq` 和 `curId()` | `node checks/ui_check.mjs`（脚本语法、页面启动无报错、投递链接）。新的异步请求要考虑"响应回来时用户已经换了职位 / 换了搜索词"（第 11 节列了现有的漏洞）。不用重启服务（每次请求都从磁盘读），已打开的 PWA 会因为 `ver` 变化自动重新加载 |
@@ -612,7 +613,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - 每个职位一个新对话，不复用 conversation_id（职位之间上下文隔离）。
 - `agy_api.py` 是 agy-plugin-cc 的副本，进 git、不 import 仓库外的插件目录：systemd 定时任务不能因为插件升级或挪位置就悄悄停掉打分（打分失败只打日志，不推送）。
 - 后台打分停下前要再查一遍（`Background._loop` 的 `stopping`），否则最后几秒入库的职位漏到下一轮。
-- 打分只用来排序，**不隐藏职位**（用户原则：多看几个也不要漏）。
+- 分数高低只用来排序，**不按分数隐藏职位**（用户原则：多看几个也不要漏）。还在等打分的新职位先不显示（2026-12-01 用户要求），但**必须有时间上限**（`db.SCORE_WAIT_MIN`），否则 agy 一直失败时新职位永远看不到；藏着的职位也要补推。打分要选哪些职位（`score._rows`）不能用 `ACTIVE_SQL`，否则藏着的永远打不上分。
 
 ### 网页 / iPhone
 - 输入框、下拉框、文本框字号 16px（小于 16px 时 iOS 聚焦会放大页面且不缩回）。

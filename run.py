@@ -9,7 +9,7 @@
 """
 import argparse, json, os, subprocess, sys, tempfile, tomllib, traceback
 import linkedin_guest, rules, seek
-from db import STATUS_LABEL, connect, now
+from db import ACTIVE_SQL, PENDING_SQL, STATUS_LABEL, connect, now
 from ingest import Ingestor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -201,9 +201,7 @@ def gmail_poll():
     if mail:
         print("Gmail: 新邮件 %d 封，求职相关 %d，匹配 %d，未归类 %d" % (mail["seen"], mail["stored"], mail["matched"], mail["unmatched"]))
         notify_mail(conn, mail)
-        new = count_new(conn, t0)
-        if new:   # 邮件补抓带进来的新职位
-            notify_phone(conn, t0, new, [])
+        notify_phone(conn, t0, [])   # 邮件补抓带进来的新职位；没有能显示的也要调用，还在等打分的要记下来
 
 
 def notify_mail(conn, stats):
@@ -230,24 +228,47 @@ def notify_mail(conn, stats):
 HIGH_SCORE = 60   # 推送标题里"几个值得看"的分数线
 
 
-# 推送里算作"新职位"的：没被过滤、状态还是 新 / 想投（网页「新」那一栏 web.VIEWS["active"]）。
+# 推送里算作"新职位"的：网页「待处理」里现在能看到的（web.VIEWS["active"]，两边共用 db.ACTIVE_SQL）。
 # 拒信补抓回来的职位入库就是 closed，不算；它已经在被拒那条推送里了。
-NEW_SQL = "j.filtered=0 AND j.status IN ('new','shortlisted')"
+NEW_SQL = ACTIVE_SQL
+# 还没推送过的职位：这一轮入库的，加上以前推送时还在等打分、记在 kv.push_held 里的（JSON 数组，每项是 "id|created_at"，
+# 带上 created_at 是因为合并后 id 会被复用）。
+HELD_KEY = "(j.id || '|' || j.created_at)"
+UNPUSHED_SQL = f"(j.created_at >= ? OR {HELD_KEY} IN (SELECT value FROM json_each((SELECT value FROM kv WHERE key='push_held'))))"
 
 
 def count_new(conn, t0):
-    return conn.execute(f"SELECT count(*) FROM jobs j WHERE j.created_at >= ? AND {NEW_SQL}", (t0,)).fetchone()[0]
+    return conn.execute(f"SELECT count(*) FROM jobs j WHERE {UNPUSHED_SQL} AND {NEW_SQL}", (t0,)).fetchone()[0]
 
 
-def notify_phone(conn, t0, new, errors):
+def take_new(conn, t0):
+    """取出这次要推送的职位，同时把还在等打分的记进 kv.push_held，等能显示了再推。
+    两步在同一个写事务里：中间不会有职位刚好变成能显示、两边都漏掉。"""
+    from score import RANK_SQL
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # 按匹配分从高到低（等了太久还没打上分的排最前，不埋掉）
+        rows = conn.execute(f"""SELECT j.id, j.title, j.company, j.llm_score FROM jobs j WHERE {UNPUSHED_SQL} AND {NEW_SQL}
+                                ORDER BY {RANK_SQL} DESC NULLS FIRST, j.id DESC""", (t0,)).fetchall()
+        shown = {r["id"] for r in rows}   # 两条查询之间跨过 90 分钟的：上面没取到，下面也要留住
+        held = [r["k"] for r in conn.execute(f"SELECT j.id, {HELD_KEY} k FROM jobs j WHERE {UNPUSHED_SQL} AND {PENDING_SQL}", (t0,))
+                if r["id"] not in shown]
+        conn.execute("INSERT INTO kv (key, value) VALUES ('push_held', ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value",
+                     (json.dumps(held),))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return rows
+
+
+def notify_phone(conn, t0, errors):
     """推到手机（Web Push）：有新职位列出前 3 个，点通知打开第一个；出错单独推一条。"""
     import push
     try:
-        # 按匹配分从高到低（没打出分的排最前，不埋掉）
-        from score import RANK_SQL
-        rows = conn.execute(f"""SELECT j.id, j.title, j.company, j.llm_score FROM jobs j WHERE j.created_at >= ? AND {NEW_SQL}
-                                ORDER BY {RANK_SQL} DESC NULLS FIRST, j.id DESC""", (t0,)).fetchall() if new else []
-        if rows:   # 以这里查到的为准：count_new 之后状态可能刚被改过
+        rows = take_new(conn, t0)   # 以这里查到的为准：count_new 之后状态可能刚被改过
+        if rows:
             hi = sum(1 for r in rows if r["llm_score"] is None or r["llm_score"] >= HIGH_SCORE)
             lines = [(f"[{r['llm_score']}] " if r["llm_score"] is not None else "") + f"{r['title']} @ {r['company']}" for r in rows[:3]] \
                 + ([f"…还有 {len(rows) - 3} 个"] if len(rows) > 3 else [])
@@ -323,7 +344,7 @@ def main():
         body = "\n".join(errors) or "打开 http://127.0.0.1:8765 查看"
         subprocess.run(["notify-send", "-a", "auto job", "-u", "critical" if errors else "normal", title, body], check=False)
     if a.notify:
-        notify_phone(conn, t0, new, errors)
+        notify_phone(conn, t0, errors)
         notify_mail(conn, mail)
     if errors:
         sys.exit(2)   # 已处理、已推送的错误；systemd 里 SuccessExitStatus=2，不触发 OnFailure（那个只管崩溃，退出码 1）

@@ -5,14 +5,14 @@
 import json, os, re, sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from db import STATUSES, connect, now
+from db import ACTIVE_SQL, STATUSES, connect, now
 from ingest import merge_jobs, refilter_company
 from score import RANK_SQL
 import push, gmail_sync, rules
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIEWS = {
-    "active": "j.filtered=0 AND j.status IN ('new','shortlisted')",
+    "active": ACTIVE_SQL,   # 刚入库、还在等打分的先不显示，见 db.py
     # 已经投了的不管有没有被过滤规则命中都放进行中（比如邮件补抓回来的职位 JD 要求公民身份，但你确实投了）
     "pipeline": "j.status IN ('applied','assessment','interview','offer')",
     "closed": "j.filtered=0 AND j.status IN ('skipped','rejected','closed')",
@@ -82,7 +82,7 @@ def list_jobs(c, view, q, source):
                (SELECT max(at) FROM events e WHERE e.job_id=j.id AND e.source!='auto') last_activity,
                (SELECT min(at) FROM events e WHERE e.job_id=j.id AND e.status='applied') applied_at
         FROM jobs j WHERE {' AND '.join(where)}
-        -- 待处理：按排序分从高到低（还没打分的排最前，不埋掉），同分按时间；其他视图按时间
+        -- 待处理：按排序分从高到低（等了太久还没打上分的排最前，不埋掉），同分按时间；其他视图按时间
         ORDER BY CASE WHEN j.status IN ('new','shortlisted') THEN {RANK_SQL} END DESC NULLS FIRST,
                  CASE WHEN j.status IN ('new','shortlisted') THEN coalesce(posted_at, first_seen) ELSE coalesce(last_activity, first_seen) END DESC
         LIMIT 1000""", args).fetchall()

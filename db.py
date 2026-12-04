@@ -129,6 +129,16 @@ CREATE TABLE IF NOT EXISTS runs (
 """
 
 
+# 「待处理」显示哪些职位（网页列表 / 数字 web.VIEWS["active"] 和推送 run.NEW_SQL 共用，别各写一份）。表别名必须是 j。
+# 新职位等打上分再显示；但打分一直失败时不能把职位藏没了：入库满 SCORE_WAIT_MIN 分钟还没分也照样显示。
+# 90 分钟：够等到下一轮（每小时一轮）补打。手动放行的、状态不是 new 的不用等。
+SCORE_WAIT_MIN = 90
+PENDING_SQL = "j.filtered=0 AND j.status IN ('new','shortlisted')"
+WAITING_SQL = ("j.llm_score IS NULL AND j.status='new' AND NOT j.filter_override"
+               f" AND j.created_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{SCORE_WAIT_MIN} minutes')")
+ACTIVE_SQL = f"{PENDING_SQL} AND NOT ({WAITING_SQL})"
+
+
 def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
