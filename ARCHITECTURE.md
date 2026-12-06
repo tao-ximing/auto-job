@@ -49,7 +49,7 @@
 
 1. 启动后台打分线程 `score.Background().start()`（agy 不可用就跳过，不算出错）。
 2. `run_seek`：SEEK 接口，每条帖子入库后立刻 `commit`。
-3. LinkedIn：`linkedin_due` 判断距上次是否满 `--linkedin-min-interval` 分钟；`run_linkedin` 跑 `linkedin.mjs`（登录模式），退出码 3 时改跑 `run_linkedin_guest`（不登录模式）。
+3. LinkedIn：`linkedin_due` 判断距上次是否满 `--linkedin-min-interval` 分钟；`run_linkedin` 跑 `linkedin.mjs`（登录模式），退出码 3 且网络是通的时改跑 `run_linkedin_guest`（不登录模式）。
 4. `resolve_seek_links`：给 SEEK 外部投递职位补官网链接（开浏览器）。
 5. `bg.finish()`：停止找新职位，**最后再查一遍**，等已提交的打分全部做完。
 6. `run_gmail`：拿 `.gmail.lock` 文件锁 → `gmail_sync.sync` → `email_lookup.run`。
@@ -60,6 +60,7 @@
 补充：
 - `--only seek|linkedin|gmail` 只跑对应的步骤（`--only gmail` 不启动后台打分）。
 - 没有 `token.json` 时 Gmail 两个入口都直接跳过。
+- **网络**（`run.wait_for_network` / `is_network_error` / `net_ok`）：SEEK、LinkedIn、Gmail 每个开始前先连一下各自的主机 443 端口（`run.HOSTS`），连不上每 `NET_STEP`=15 秒试一次，最多等 `NET_WAIT`=600 秒；一轮里等满过一次（`_net_gave_up`）后，后面的来源只试一下不再等。还不通就记 `runs.error` =「网络不通：等了 10 分钟还连不上 <主机>，这一轮跳过」。进行中遇到网络错误（异常链里有 DNS 失败、连不上、超时；服务器回的 `HTTPError` 不算）：SEEK 等网络恢复后把**这一条搜索**重来一次（`seen` 按帖子 id 去重），Gmail 把 `gmail_sync.sync` 重来一次；LinkedIn 登录模式退出码 3 时如果网络不通，等恢复后重跑一次 `linkedin.mjs`，一直不通就报网络不通，**不当成登录失效、不去跑不登录模式**。最坏情况三个来源一共多等约 10 分钟，在 `TimeoutStartSec=45min` 之内。
 - "本轮新职位"按 `run.UNPUSHED_SQL`（这一轮入库的，加上以前推送时还在等打分、记在 `kv.push_held` 里的）且 `run.NEW_SQL`（= `db.ACTIVE_SQL`，和网页「待处理」`web.VIEWS["active"]` 同一个，`test_core.PushNewJobs` 断言两者相同）统计。推送时 `run.take_new` 在一个 `BEGIN IMMEDIATE` 事务里取出要推的、把还在等打分的写回 `kv.push_held`，提交之后才发推送；这些职位等能显示了由之后的某次推送补推一次。没带 `--notify` 的手动运行不推送，也不更新 `push_held`。拒信补抓回来、入库就是 closed 的职位不算新职位，只出现在被拒那条推送里；抓取进行中邮件检查建的这类职位也不会被整轮再算一次。"本轮错误"按 `runs.started_at >= t0` 统计。
 - 只有新邮件（被拒 / 笔试 / 面试 / Offer）、没有新职位也没出错时，整轮也会推一条邮件通知（`notify_mail`）。
 
@@ -70,7 +71,7 @@
 
 ### 1.3 每分钟的邮件检查（`run.py` `gmail_poll()`）
 
-拿不到 `.gmail.lock`（整轮正在同步）就直接退出 → 用 historyId 看有没有新邮件，没有就只推进游标、不记 `runs` → 有才调用 `run_gmail` 完整同步并推送；邮件补抓带进来的新职位也会推送（同样只算 `run.NEW_SQL` 的，所以拒信补抓的 closed 职位不推"新职位"）。
+拿不到 `.gmail.lock`（整轮正在同步）就直接退出 → 用 historyId 看有没有新邮件（这一步遇到网络错误就打一行日志、正常退出，不算崩溃、不触发 OnFailure，下一分钟再试；断网久了由整轮报「网络不通」；其他错误照旧崩溃），没有就只推进游标、不记 `runs` → 有才调用 `run_gmail` 完整同步并推送；邮件补抓带进来的新职位也会推送（同样只算 `run.NEW_SQL` 的，所以拒信补抓的 closed 职位不推"新职位"）。
 这里**不检查 `runs.error`、不推送已处理的错误**（错误只会在下一次整轮抓取时一起报；崩溃仍由 OnFailure 推送）。
 
 ---
@@ -100,7 +101,7 @@
 | `static/index.html` | 前端 | 单文件 PWA（原生 JS） | 浏览器 |
 | `static/sw.js` | 前端 | service worker：**只**收推送、点通知打开页面，不缓存 | 浏览器 |
 | `docs_check.py` | 检查 | 本文档和代码逐项对比；篇幅提醒（本文档超过 1000 行、第 12 节某个子系统超过 150 行时提示拆到 `docs/<子系统>.md`，原处留一行索引；联动清单和第 9 节始终留在本文档） | 提交前钩子、手动 |
-| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
+| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）、短暂断网时等待和重试（`NetworkBlips`）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
 | `test_rules.py` | 测试（不进 git） | 依赖个人 `filters.toml` 的测试 | `python3 -m unittest test_rules` |
 | `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况、复制 JD、找人内推链接（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
 | `hooks/pre-commit` | git 钩子 | 改了非 `*.md` 文件必须同时改 CHANGELOG.md；对暂存区快照跑 `docs_check.py` | `git config core.hooksPath hooks` |
@@ -550,7 +551,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | SEEK 搜索接口 `au.seek.com/api/jobsearch/v5/search` | 不登录，默认按发布时间倒序翻页（`searches.toml` 的参数可以覆盖） | 只给库里没有的帖子拉 JD，间隔 1–3 秒 |
 | SEEK GraphQL `au.seek.com/graphql` `jobDetails` | JD（`content`）+ `isLinkOut` | 不登录拿不到官网地址；内省关闭 |
 | SEEK 投递页 `/job/<id>/apply` | 登录状态下会跳到官网（`seek_links.mjs`） | SEEK App 的通用链接**排除了** `/job/*/apply`，不能给用户点 |
-| LinkedIn 登录模式 | 专用 profile + Xvfb，模拟人工浏览，库里已有的不点开；默认每条搜索最多点开 40 个、最多翻 8 页（`run.py` 参数），没有下一页按钮时提前停 | 登录失效或没有桌面会话 → 退出码 3 → 自动改用不登录模式，网页标红 |
+| LinkedIn 登录模式 | 专用 profile + Xvfb，模拟人工浏览，库里已有的不点开；默认每条搜索最多点开 40 个、最多翻 8 页（`run.py` 参数），没有下一页按钮时提前停 | 登录失效或没有桌面会话 → 退出码 3 → 自动改用不登录模式，网页标红。断网时也是退出码 3，`run.py` 先看网络通不通（1.2 补充「网络」） |
 | LinkedIn 不登录接口 `jobs-guest` | 搜索、职位详情（能看出是不是外部投递） | 每页 10 条；HTTP 429 / 999 就停；不认 remote 参数 |
 | Gmail API | 只读（`gmail.readonly`），Personal mode GCP 项目，historyId 增量 | **只有 HTTP 404 才能跳过**：取元数据 404 跳过这封；history 过期 404 按 `gmail_last_ok` 回补；其他错误不推进游标。取全文时的 404 会让整次同步失败 |
 | Gemini API（`llm.py`） | 邮件分类，结构化 JSON 输出 | 月度预算做在代码里（偏高估价）；key 按 环境变量 → `.env` → `~/.bashrc` 的顺序找（systemd 里没有这个环境变量） |
@@ -679,6 +680,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - LinkedIn 卡片职位名末尾可能带空格或 "(Verified job)"，比较前两边都规范化，否则公司 / 地点整体错位。
 - 抓取要像人：鼠标移动、滚轮、按 JD 长度停留、随机长停顿；SEEK 拉 JD 间隔随机 1–3 秒。
 - 没有登录桌面会话时（开了 Linger，开机未登录也会触发定时任务），LinkedIn 登录模式不可用，自动退到公开接口。
+- 网络错误（断网、DNS 失败、超时）等恢复后重试，不直接记错（1.2 补充「网络」）。判断网络错误只认连接层的异常，服务器回的 4xx / 5xx 不重试：被限流时重试只会更糟。
 
 ### 过滤 / 去重
 - 公司名按规范化后**完整相等**匹配别名，不用子串（"Talent"、"Turing" 子串会误伤）。

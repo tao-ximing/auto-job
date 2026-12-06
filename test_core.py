@@ -4,7 +4,7 @@
 
 覆盖 ARCHITECTURE.md 联动清单里要求的"预期结果"。每个测试都要在对应的 bug 回来时失败（写测试时逐个验证过）。
 """
-import os, shutil, sqlite3, tempfile, threading, time, unittest
+import json, os, shutil, sqlite3, tempfile, threading, time, unittest
 
 _TMP = tempfile.mkdtemp()
 os.environ["AUTO_JOB_DB"] = os.path.join(_TMP, "core.db")          # 必须在 import db 之前
@@ -313,3 +313,149 @@ class HideUnscored(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetworkBlips(unittest.TestCase):
+    """短暂断网（2026-12-05 断了几分钟，整轮三个来源全报错、LinkedIn 被当成登录失效、每分钟的邮件检查崩溃推送）：
+    等网络恢复后重试，不报错；一直不通才报「网络不通」。"""
+
+    def setUp(self):
+        import run
+        from unittest import mock
+        self.run, self.mock = run, mock
+        self.c = connect(os.path.join(_TMP, f"net_{self._testMethodName}.db"))
+        self.ing = Ingestor(self.c)
+        run._net_gave_up = False
+        self.addCleanup(setattr, run, "_net_gave_up", False)
+
+    def dns_fail(self):
+        import socket, urllib.error
+        try:
+            try:
+                raise socket.gaierror(-3, "Temporary failure in name resolution")
+            except OSError as e:
+                raise urllib.error.URLError(e)
+        except urllib.error.URLError as e:
+            return e
+
+    def last_run(self, source):
+        return self.c.execute("SELECT * FROM runs WHERE source=? ORDER BY id DESC LIMIT 1", (source,)).fetchone()
+
+    def test_is_network_error(self):
+        import urllib.error, io
+        r = self.run
+        self.assertTrue(r.is_network_error(self.dns_fail()))
+        self.assertTrue(r.is_network_error(TimeoutError("The read operation timed out")))
+        self.assertTrue(r.is_network_error(ConnectionResetError()))
+        try:   # 包在别的异常里（gmail.get 等）也要认出来
+            try:
+                raise self.dns_fail()
+            except Exception as e:
+                raise RuntimeError("wrapped") from e
+        except RuntimeError as e:
+            self.assertTrue(r.is_network_error(e))
+        self.assertFalse(r.is_network_error(urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO())))   # 服务器回了错误：不是断网
+        self.assertFalse(r.is_network_error(ValueError("bad json")))
+        self.assertFalse(r.is_network_error(KeyError("data")))
+
+    def test_seek_retries_search_after_network_error(self):
+        m, r = self.mock, self.run
+        calls = []
+        def search(name, params, days, known):
+            calls.append(name)
+            yield post(source_id=f"{name}-1", url=f"https://au.seek.com/job/{name}1", company=f"{name} Co", title="AI Engineer")
+            if len(calls) == 1:
+                raise self.dns_fail()
+            yield post(source_id=f"{name}-2", url=f"https://au.seek.com/job/{name}2", company=f"{name}2 Co", title="ML Engineer",
+                       description="Another different job. " * 30)
+        conf = {"seek": [{"name": "a", "params": {}}, {"name": "b", "params": {}}]}
+        with m.patch("seek.search", search), m.patch.object(r, "wait_for_network", return_value=True) as w:
+            seen, new = r.run_seek(self.c, self.ing, conf, 3)
+        row = self.last_run("seek")
+        self.assertIsNone(row["error"])
+        self.assertEqual(calls, ["a", "a", "b"])
+        self.assertEqual((seen, new), (4, 4))   # 重试时 a-1 又出现一次，不重复计数
+        self.assertEqual(row["seen"], 4)
+        self.assertEqual(w.call_count, 2)   # 开始前一次、出错后一次
+
+    def test_seek_other_errors_not_retried(self):
+        m, r = self.mock, self.run
+        calls = []
+        def search(name, params, days, known):
+            calls.append(name); raise KeyError("data")
+            yield
+        with m.patch("seek.search", search), m.patch.object(r, "wait_for_network", return_value=True):
+            r.run_seek(self.c, self.ing, {"seek": [{"name": "a", "params": {}}]}, 3)
+        self.assertEqual(calls, ["a"])
+        self.assertIn("KeyError", self.last_run("seek")["error"])
+
+    def test_network_down_whole_wait(self):
+        m, r = self.mock, self.run
+        with m.patch.object(r, "net_ok", return_value=False) as ok, m.patch.object(r, "NET_WAIT", 0), m.patch("seek.search") as s:
+            self.assertEqual(r.run_seek(self.c, self.ing, {"seek": [{"name": "a", "params": {}}]}, 3), (0, 0))
+            s.assert_not_called()
+            self.assertTrue(self.last_run("seek")["error"].startswith("网络不通"))
+            self.assertTrue(r._net_gave_up)
+        with m.patch.object(r, "net_ok", side_effect=[False, False, True]), m.patch.object(r, "NET_WAIT", 60), \
+             m.patch.object(r, "time") as t:   # 已经放弃过：这一轮后面不再等
+            t.monotonic.return_value = 0
+            self.assertFalse(r.wait_for_network("x"))
+            t.sleep.assert_not_called()
+        r._net_gave_up = False
+        with m.patch.object(r, "net_ok", side_effect=[False, False, True]), m.patch.object(r, "time") as t:
+            t.monotonic.return_value = 0
+            self.assertTrue(r.wait_for_network("x"))
+            self.assertEqual(t.sleep.call_count, 2)
+
+    def fake_proc(self, code, lines=()):
+        p = self.mock.MagicMock()
+        p.stdout = iter(lines); p.wait.return_value = code
+        return p
+
+    def test_linkedin_exit3_while_offline_is_not_login_failure(self):
+        m, r = self.mock, self.run
+        line = json.dumps(post(source="linkedin", source_id="li1", url="https://www.linkedin.com/jobs/view/1/"))
+        conf = {"linkedin": [{"name": "x"}]}
+        procs = [self.fake_proc(3), self.fake_proc(0, [line])]
+        with m.patch.object(r, "wait_for_network", return_value=True), m.patch.object(r, "net_ok", side_effect=[False, True]), \
+             m.patch("subprocess.Popen", side_effect=procs), m.patch.object(r, "run_linkedin_guest") as guest:
+            self.assertEqual(r.run_linkedin(self.c, self.ing, conf, "24h", 1, 1), (1, 1))
+            guest.assert_not_called()
+        self.assertIsNone(self.last_run("linkedin")["error"])
+        # 一直不通：报网络不通，不提示重新登录，也不去试不登录模式
+        with m.patch.object(r, "wait_for_network", side_effect=[True, False]), m.patch.object(r, "net_ok", return_value=False), \
+             m.patch("subprocess.Popen", side_effect=[self.fake_proc(3)]), m.patch.object(r, "run_linkedin_guest") as guest:
+            r.run_linkedin(self.c, self.ing, conf, "24h", 1, 1)
+            guest.assert_not_called()
+        self.assertTrue(self.last_run("linkedin")["error"].startswith("网络不通"))
+        # 网络是通的：照旧当登录失效，用不登录模式
+        with m.patch.object(r, "wait_for_network", return_value=True), m.patch.object(r, "net_ok", return_value=True), \
+             m.patch("subprocess.Popen", side_effect=[self.fake_proc(3)]), \
+             m.patch.object(r, "run_linkedin_guest", return_value=(0, 0, None)) as guest:
+            r.run_linkedin(self.c, self.ing, conf, "24h", 1, 1)
+            guest.assert_called_once()
+        self.assertIn("登录模式不可用", self.last_run("linkedin")["error"])
+
+    def test_gmail_retries_after_network_error(self):
+        m, r = self.mock, self.run
+        stats = {"seen": 1, "stored": 0, "matched": 0, "unmatched": 0}
+        with m.patch.object(r.os.path, "exists", return_value=True), m.patch.object(r, "gmail_lock"), \
+             m.patch.object(r, "wait_for_network", return_value=True), \
+             m.patch("gmail_sync.sync", side_effect=[self.dns_fail(), dict(stats)]) as sync, \
+             m.patch("email_lookup.run", return_value={"tried": 0, "matched": 0}):
+            self.assertIsNotNone(r.run_gmail(self.c))
+            self.assertEqual(sync.call_count, 2)
+        self.assertIsNone(self.last_run("gmail")["error"])
+
+    def test_gmail_poll_offline_exits_quietly(self):
+        m, r = self.mock, self.run
+        lock = m.MagicMock()
+        with m.patch.object(r.os.path, "exists", return_value=True), m.patch.object(r, "gmail_lock", return_value=lock), \
+             m.patch("gmail_sync.new_message_ids", side_effect=self.dns_fail()), m.patch.object(r, "run_gmail") as rg:
+            r.gmail_poll()   # 不抛异常 = 退出码 0，不触发 OnFailure 推送
+            rg.assert_not_called()
+        lock.close.assert_called_once()
+        with m.patch.object(r.os.path, "exists", return_value=True), m.patch.object(r, "gmail_lock", return_value=lock), \
+             m.patch("gmail_sync.new_message_ids", side_effect=KeyError("historyId")):
+            with self.assertRaises(KeyError):   # 别的错误照旧崩溃、推送
+                r.gmail_poll()

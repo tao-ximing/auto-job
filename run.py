@@ -7,13 +7,58 @@
 
 每个平台一条 runs 记录。抓到 0 条也算异常（多半是登录过期或页面改版），网页顶部会显示警告。
 """
-import argparse, json, os, subprocess, sys, tempfile, tomllib, traceback
+import argparse, json, os, socket, subprocess, sys, tempfile, time, tomllib, traceback, urllib.error
 import linkedin_guest, rules, seek
 from db import ACTIVE_SQL, PENDING_SQL, STATUS_LABEL, connect, now
 from ingest import Ingestor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WINDOWS = {"24h": 86400, "week": 604800, "month": 2592000}
+
+
+# ── 网络：短暂断网（实测 2026-12-05 断了几分钟，整轮三个来源全报错、每分钟的邮件检查崩溃推送）时等一等再继续 ──
+NET_WAIT = 600    # 一轮里最多等这么久（秒）；等过一次还不通，这一轮后面的来源只再试一下、不再等
+NET_STEP = 15
+HOSTS = {"seek": "au.seek.com", "linkedin": "www.linkedin.com", "gmail": "gmail.googleapis.com"}
+_net_gave_up = False
+
+
+def is_network_error(e):
+    """连不上 / DNS 失败 / 超时算网络问题；服务器回了 4xx / 5xx（HTTPError）不算。看整条异常链。"""
+    while e is not None:
+        if isinstance(e, urllib.error.HTTPError):
+            return False
+        if isinstance(e, (socket.gaierror, TimeoutError, ConnectionError)) or (
+                isinstance(e, urllib.error.URLError) and isinstance(e.reason, OSError)):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
+
+
+def net_ok(host):
+    try:
+        socket.create_connection((host, 443), timeout=10).close()
+        return True
+    except OSError:
+        return False
+
+
+def wait_for_network(host):
+    """能连上 host:443 就返回 True；连不上每 NET_STEP 秒试一次，最多 NET_WAIT 秒（整轮只等一次）。"""
+    global _net_gave_up
+    deadline = time.monotonic() + (0 if _net_gave_up else NET_WAIT)
+    while True:
+        if net_ok(host):
+            return True
+        if time.monotonic() >= deadline:
+            _net_gave_up = True
+            return False
+        print(f"[net] 连不上 {host}，{NET_STEP} 秒后再试", file=sys.stderr)
+        time.sleep(NET_STEP)
+
+
+def net_down_error(source):
+    return f"网络不通：等了 {NET_WAIT // 60} 分钟还连不上 {HOSTS[source]}，这一轮跳过"
 
 
 def start_run(conn, source):
@@ -30,22 +75,35 @@ def finish_run(conn, rid, seen, new, error=None, zero_ok=False):
 
 
 def run_seek(conn, ing, conf, days):
-    rid, seen, new, err = start_run(conn, "seek"), 0, 0, None
-    known = ing.known_ids("seek")
+    rid, new, err = start_run(conn, "seek"), 0, None
+    known, seen_ids = ing.known_ids("seek"), set()   # seen 按帖子去重：重试同一条搜索时不重复计数
+    if not wait_for_network(HOSTS["seek"]):
+        finish_run(conn, rid, 0, 0, net_down_error("seek"))
+        return 0, 0
     try:
         for s in conf["seek"]:
             n0 = new
-            for p in seek.search(s["name"], s["params"], days=days, known=known):
-                r = ing.add(p)
-                conn.commit()   # 每条都提交：拉 JD 很慢，攒着不提交会一直占着写锁，网页上点按钮会报 database is locked
-                seen += 1
-                if r == "new":
-                    new += 1
-                    known.add(str(p["source_id"]))
+            for attempt in (1, 2):   # 网络问题（断网、超时）等网络恢复后把这条搜索重来一次；已入库的不会重复拉 JD
+                try:
+                    for p in seek.search(s["name"], s["params"], days=days, known=known):
+                        r = ing.add(p)
+                        conn.commit()   # 每条都提交：拉 JD 很慢，攒着不提交会一直占着写锁，网页上点按钮会报 database is locked
+                        seen_ids.add(str(p["source_id"]))
+                        if r == "new":
+                            new += 1
+                            known.add(str(p["source_id"]))
+                    break
+                except Exception as e:
+                    if attempt == 2 or not is_network_error(e):
+                        raise
+                    print(f"[seek] {s['name']}: 网络出错（{e}），等网络恢复后重试", file=sys.stderr)
+                    if not wait_for_network(HOSTS["seek"]):
+                        raise
             print(f"[seek] {s['name']}: 新 {new - n0}", file=sys.stderr)
     except Exception:
         err = traceback.format_exc(limit=3)
         print(err, file=sys.stderr)
+    seen = len(seen_ids)
     finish_run(conn, rid, seen, new, err)
     return seen, new
 
@@ -89,20 +147,32 @@ def run_linkedin(conn, ing, conf, window, max_pages, max_new):
     rid, seen, new, err = start_run(conn, "linkedin"), 0, 0, None
     cfg = {"searches": conf["linkedin"], "known": sorted(ing.known_ids("linkedin")),
            "tpr": WINDOWS[window], "maxPages": max_pages, "maxNew": max_new}
+    if not wait_for_network(HOSTS["linkedin"]):
+        finish_run(conn, rid, 0, 0, net_down_error("linkedin"))
+        return 0, 0
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump(cfg, f)
     try:
-        proc = subprocess.Popen(["node", os.path.join(HERE, "linkedin.mjs"), f.name], stdout=subprocess.PIPE, text=True, cwd=HERE)
-        for line in proc.stdout:
-            if not line.strip():
-                continue
-            r = ing.add(json.loads(line))
-            conn.commit()   # 每条都提交（同上，登录模式约 25 秒才出一条）
-            seen += 1
-            new += r == "new"
-        conn.commit()
-        code = proc.wait()
-        if code == 3:
+        for attempt in (1, 2):
+            proc = subprocess.Popen(["node", os.path.join(HERE, "linkedin.mjs"), f.name], stdout=subprocess.PIPE, text=True, cwd=HERE)
+            for line in proc.stdout:
+                if not line.strip():
+                    continue
+                r = ing.add(json.loads(line))
+                conn.commit()   # 每条都提交（同上，登录模式约 25 秒才出一条）
+                seen += 1
+                new += r == "new"
+            conn.commit()
+            code = proc.wait()
+            # 退出码 3 = 打不开登录页 / 一张卡片都没读到。断网时也是 3，不能当成登录失效：等网络恢复后重跑一次
+            if code != 3 or attempt == 2 or net_ok(HOSTS["linkedin"]):
+                break
+            print("[linkedin] 登录模式失败时网络不通，等网络恢复后重跑", file=sys.stderr)
+            if not wait_for_network(HOSTS["linkedin"]):
+                break
+        if code == 3 and not net_ok(HOSTS["linkedin"]):
+            err = net_down_error("linkedin")
+        elif code == 3:
             # 登录失效：改用不登录模式把这一轮抓完，同时在网页上标红提醒重新登录
             print("[linkedin] 登录模式不可用，改用不登录模式", file=sys.stderr)
             s2, n2, gerr = run_linkedin_guest(conn, ing, conf, cfg)
@@ -165,8 +235,18 @@ def run_gmail(conn):
     import gmail_sync
     lock = gmail_lock()
     rid, stats, err = start_run(conn, "gmail"), None, None
+    if not wait_for_network(HOSTS["gmail"]):
+        finish_run(conn, rid, 0, 0, net_down_error("gmail"), zero_ok=True)
+        lock.close()
+        return None
     try:
-        stats = gmail_sync.sync(conn)
+        try:
+            stats = gmail_sync.sync(conn)
+        except Exception as e:   # 网络问题：等恢复后重来一次（临时错误不推进 historyId，重来不会漏、不会重复处理）
+            if not is_network_error(e) or not wait_for_network(HOSTS["gmail"]):
+                raise
+            print(f"[gmail] 网络出错（{e}），网络恢复后重试", file=sys.stderr)
+            stats = gmail_sync.sync(conn)
         # 匹配不上的邮件：去 SEEK / LinkedIn 搜这个职位，找到就入库并关联
         import email_lookup
         lk = email_lookup.run(conn, Ingestor(conn))
@@ -189,7 +269,14 @@ def gmail_poll():
     if lock is None:          # 每小时那一轮正在同步
         return
     conn = connect()
-    ids, latest = gmail_sync.new_message_ids(conn)
+    try:
+        ids, latest = gmail_sync.new_message_ids(conn)
+    except Exception as e:
+        if not is_network_error(e):
+            raise
+        print(f"[gmail-poll] 网络不通，下一分钟再试（{e}）", file=sys.stderr)   # 不算崩溃：不触发 OnFailure 推送；断网久了整轮会报
+        lock.close()
+        return
     known = {r[0] for r in conn.execute("SELECT id FROM emails")}
     if not [i for i in ids if i not in known]:   # 没有新邮件：游标也往前挪，免得每分钟重扫同一段历史
         gmail_sync._kv(conn, "gmail_history_id", latest); conn.commit()

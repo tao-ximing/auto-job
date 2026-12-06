@@ -17,6 +17,27 @@
 
 ---
 
+## Ride out short network outages: wait and retry instead of reporting every source as failed
+2026-12-05 · 
+- 起因：2026-12-05 19:01 前后断网两三分钟。每分钟的邮件检查直接崩溃（退出码 1，触发 OnFailure 推送「抓取崩溃」）；19:04 的整轮抓取 SEEK、LinkedIn、Gmail 全部报 `Temporary failure in name resolution`，LinkedIn 还被当成登录失效、提示重新登录。网页顶部红条一直挂到下一轮。2026-12-03 18:00 SEEK 也有一次读超时。
+- 改了什么：
+  - 每个来源开始前先连一下它的主机，连不上每 15 秒试一次，最多等 10 分钟；一轮里等满过一次后，后面的来源不再等。10 分钟还不通才记一条「网络不通：等了 10 分钟还连不上 <主机>，这一轮跳过」，不再是一大段 traceback。
+  - 进行中遇到网络错误（DNS 失败、连不上、超时；服务器回的 4xx / 5xx 不算）：SEEK 把出错的那条搜索重来一次，Gmail 把同步重来一次。
+  - LinkedIn 登录模式退出码 3 时先看网络：不通就等恢复后重跑一次，一直不通报「网络不通」，不再提示重新登录、不去跑不登录模式。网络通的时候照旧当登录失效。
+  - 每分钟的邮件检查遇到网络错误打一行日志后正常退出，不触发崩溃推送，下一分钟再试。
+- 文件：`run.py`（`NET_WAIT`、`NET_STEP`、`HOSTS`、`is_network_error`、`net_ok`、`wait_for_network`、`net_down_error`、`run_seek`、`run_linkedin`、`run_gmail`、`gmail_poll`）、`test_core.py`（新增 `NetworkBlips`）、`ARCHITECTURE.md`（1.2、1.3、第 2 节、第 7 节 LinkedIn 登录模式、第 12 节「抓取」）。
+- 数据：无。`runs.seen`（SEEK）改为按帖子 id 去重计数，重试时不重复算。
+- 验证：
+  - `python3 -m unittest test_core`（23 个通过，新增 7 个）、`python3 -m unittest test_rules`（通过）、`python3 docs_check.py`（通过）。
+  - 逐个改坏 9 处（SEEK 不重试、LinkedIn 不重跑、断网当登录失效、邮件检查断网照样崩溃、放弃过还继续等、Gmail 不重试、超时不算网络错误、不看异常链、重试重复计数）：每一处 `NetworkBlips` 都失败。
+  - 真断网（`unshare -rn`，没有网络的进程）：`wait_for_network` 每 15 秒试一次，到时间返回 False，之后不再等；`run.py --gmail-poll` 打一行「网络不通」，退出码 0。
+  - 正常网络下 `python3 run.py --only seek`：看到 48 条，`runs` 没有错误。
+  - 没有在真断网时跑完整的一轮（LinkedIn 的重跑路径只用假的 `linkedin.mjs` 进程测过）。
+- 遗留：
+  - 断网超过 10 分钟，这一轮还是会报错（只是变成一句「网络不通」）。
+  - `resolve_seek_links`、`email_lookup` 里的网络错误没有单独重试（前者只打日志；后者在 Gmail 同步之后，出错会记进 gmail 的 `runs.error`）。
+  - 已经显示的红条要等下一轮整点抓取成功后才消失。
+
 ## Find people to ask for a referral: LinkedIn people-search links in the job detail
 2026-12-04 · 
 - 起因：用户说海投没用，要加公司里的人求内推，希望在职位里直接给出 LinkedIn 上可以加的人。
