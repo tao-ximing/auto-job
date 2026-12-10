@@ -303,6 +303,12 @@ const extLink = u => {
   const chrome = s !== '#' && !PLATFORM_HOST.test(new URL(s).hostname);
   return isIOS && chrome ? { href: s.replace(/^https:\/\//i, 'googlechromes://'), target: '' } : { href: s, target: ' target="_blank"' };
 };
+// 打开邮件：iPhone 上没有直接打开某一封邮件的办法。Gmail App 不接管 mail.google.com 链接；
+// googlegmail:///cv=<会话id> 这个老写法 2026 年别人真机实测已失效（App 报 "Failed to understand link"），能用的只有 googlegmail:// 打开收件箱。
+// 所以 iPhone 上点「打开邮件」：先把搜索词（发件人 + 标题）复制到剪贴板，再打开 Gmail App，在搜索框粘贴（2026-12-11 用户选的）。电脑上照旧开网页版那一封。
+const mailSearch = m => [m.from_addr ? `from:${m.from_addr}` : '', m.subject ? `"${m.subject.replace(/"/g, ' ').replace(/\s+/g, ' ').trim()}"` : '']
+  .filter(Boolean).join(' ');
+const mailLink = m => isIOS ? `href="googlegmail://" data-mail-q="${esc(mailSearch(m))}"` : `href="${esc(gmailUrl(m.thread_id))}" target="_blank"`;
 // ── 找人内推：只生成 LinkedIn 人员搜索的链接，程序自己不去 LinkedIn 搜人（账号安全，2026-12-04 用户选的） ──
 // 关键词里的公司名加引号按整个词组匹配；LinkedIn 关键词会匹配资料里任何地方，所以也会搜到在这家公司干过的人。
 // geoUrn 101452733 = 澳大利亚；network S = 二度人脉（有共同好友，可以请人介绍）
@@ -582,7 +588,10 @@ function renderDetail(d, keepScroll) {
     <div class="chips" style="margin-top:8px"><span class="chip st">${STATUS[j.status]}</span>${d.postings.some(p => isQuick(p.extra || {})) ? '<span class="chip ok">一键投</span>' : ''}${tagChips(filters)}</div>
     ${fitHtml(j)}
     <div class="facts">${facts.map(([k, v]) => `<div class="fact"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>
-    <div class="links">${d.postings.map(p => { const l = extLink(applyUrl(p)); return `<a class="link-btn" href="${esc(l.href)}"${l.target} rel="noopener">
+    <div class="links">${d.postings.map(p => { const l = extLink(applyUrl(p));
+      // 按邮件建的职位：iPhone 上和「打开邮件」一样，复制搜索词后打开 Gmail App
+      const m = isIOS && p.source === 'email' && d.emails.find(m => p.url.endsWith('/' + m.thread_id));
+      return `<a class="link-btn" ${m ? mailLink(m) : `href="${esc(l.href)}"${l.target}`} rel="noopener">
       <span class="src">${p.extra?.quick_apply ? `一键投（${SRC[p.source]}）` : p.extra?.apply_url ? '去官网投递' : `在 ${SRC[p.source]} 打开`}</span><span class="sm">${esc(p.company)}${p.is_agency ? '（中介）' : ''}</span>${ICON.ext}</a>`; }).join('')}</div>
     ${referralHtml(j, d.postings)}
 
@@ -596,7 +605,7 @@ function renderDetail(d, keepScroll) {
       和 <a href="#" data-open="${x.other_id}">${esc(x.other_title)} @ ${esc(x.other_company)}</a> 可能是同一个职位（${esc(x.reason)}）
       <div class="row-btns"><button class="btn primary" data-dup="merge" data-b="${x.other_id}">是同一个，合并</button><button class="btn" data-dup="distinct" data-b="${x.other_id}">不是</button></div></div>`).join('')}
 
-    ${d.emails.length ? `<div class="sec"><h3>相关邮件</h3>${d.emails.map(m => `<a class="mail" href="${gmailUrl(m.thread_id)}" target="_blank" rel="noopener">
+    ${d.emails.length ? `<div class="sec"><h3>相关邮件</h3>${d.emails.map(m => `<a class="mail" ${mailLink(m)} rel="noopener">
       <span class="chip ${MAIL_CLS[m.status] || ''}">${STATUS[m.status] || '邮件'}</span> <span class="d-sub" style="font-size:12px">${fmt(m.received_at)} · ${esc(m.from_name || m.from_addr)}</span>
       <div class="s">${esc(m.subject)}</div><div class="sn">${esc(m.snippet)}</div></a>`).join('')}</div>` : ''}
 
@@ -698,7 +707,7 @@ async function mailsSheet(quiet) {
       <div class="sn">${m.company ? `识别到：${esc(m.company)}${m.title ? ' · ' + esc(m.title) : ''} — ` : ''}${esc(m.match_reason || '')}</div>
       <div class="row-btns"><button class="btn primary" data-mail-link="${m.id}" data-q="${esc(m.company || '')}">关联职位</button>
         <button class="btn" data-mail-ignore="${m.id}">忽略</button>
-        <a class="btn" href="${gmailUrl(m.thread_id)}" target="_blank" rel="noopener">打开邮件</a></div></div>`).join('')}`);
+        <a class="btn" ${mailLink(m)} rel="noopener">打开邮件</a></div></div>`).join('')}`);
 }
 let pickSeq = 0;
 async function pickJobSheet(mailId, q) {
@@ -717,6 +726,15 @@ async function pickJobSheet(mailId, q) {
 }
 
 // ── 事件 ──
+// iPhone 上的「打开邮件」（mailLink）：复制搜索词，再打开 Gmail App。
+// 写剪贴板必须在点击里同步开始（iOS 要求用户手势），所以单独一个监听、不在下面那个 async 处理里排在别的 await 后面。
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-mail-q]');
+  if (!a) return;
+  e.preventDefault();
+  toast('已复制搜索词，到 Gmail 搜索框里粘贴');
+  copyText(a.dataset.mailQ).finally(() => { location.href = 'googlegmail://'; });
+});
 document.addEventListener('click', async e => {
   const t = e.target.closest('[data-block],[data-unblock],[data-copy],[data-pedit],[data-psave],[data-pdel],[data-view],[data-id],[data-status],[data-act],[data-dup],[data-delqa],[data-open],[data-sheet-status],[data-qa-save],[data-mail-link],[data-mail-ignore],[data-pick-job]');
   if (!t) return;

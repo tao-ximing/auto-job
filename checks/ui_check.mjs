@@ -4,6 +4,7 @@
 //   3. 投递按钮：ARCHITECTURE.md 5.6 那张表的每种情况，从库里各找一个真实职位，核对按钮文字、地址和打开方式
 //   4. 详情里的「复制」按钮复制完整 JD（多来源的第二个也试）
 //   5. 详情里「找人内推」的三个 LinkedIn 人员搜索链接、公司名清理，中介帖的提示
+//   6. 「打开邮件」：电脑上开网页版那一封；iPhone 上复制搜索词再打开 Gmail App
 //
 // 用法：node checks/ui_check.mjs [http://127.0.0.1:8765]
 import { createRequire } from 'module';
@@ -85,11 +86,15 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
     await page.waitForSelector('.link-btn', { timeout: 10000 }).catch(() => {});
     const detail = await (await fetch(`${BASE}/api/jobs/${c.id}`)).json();
     const btns = await page.$$eval('.link-btn', a => a.map(x => ({ href: x.getAttribute('href'), target: x.getAttribute('target'),
-                                                                   label: x.querySelector('.src')?.textContent })));
+                                                                   label: x.querySelector('.src')?.textContent, q: x.dataset.mailQ })));
     const b = btns[detail.postings.findIndex(p => p.source === c.post.source && p.url === c.post.url)];
     if (!b) { fail(`${dev} ${c.name} #${c.id}：找不到按钮`); continue; }
-    const want = !ios ? c.dest : c.platform ? c.dest : c.dest.replace(/^https:\/\//, 'googlechromes://');
+    // 按邮件建的职位：iPhone 上复制搜索词后打开 Gmail App（googlegmail://，搜索词在 data-mail-q）
+    const gmailApp = ios && c.post.source === 'email';
+    const want = !ios ? c.dest : gmailApp ? 'googlegmail://' : c.platform ? c.dest : c.dest.replace(/^https:\/\//, 'googlechromes://');
     const problems = [];
+    if (gmailApp && !/^from:\S+@\S+ ".+"$/.test(b.q || '')) problems.push(`搜索词应该是「from:<发件人> "<标题>"」，实际是 ${JSON.stringify(b.q)}`);
+    if (!gmailApp && b.q != null) problems.push('不该带 data-mail-q');
     if (b.href !== want) problems.push(`地址应该是 ${want}，实际是 ${b.href}`);
     if (b.label !== c.label) problems.push(`按钮文字应该是「${c.label}」，实际是「${b.label}」`);
     if (!ios && b.target !== '_blank') problems.push('电脑上应该在新标签页打开');
@@ -163,6 +168,44 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
       });
       if (note !== (name === '中介帖')) problems.push(note ? '不是中介帖却显示了中介提示' : '中介帖没有提示');
       if (problems.length) fail(`${dev} 找人内推 ${name} #${d.job.id}：${problems.join('；')}`); else ok(`找人内推 ${name} #${d.job.id}（${company}）`);
+    }
+  }
+  // ── 6. 相关邮件：电脑上开网页版那一封；iPhone 上点了把「from:<发件人> "<标题>"」复制到剪贴板，再去 googlegmail:// ──
+  {
+    let d = null;
+    for (const j of jobs.filter(j => j.status !== 'new').slice(0, 100)) {
+      const x = await (await fetch(`${BASE}/api/jobs/${j.id}`)).json();
+      if (x.emails?.some(m => m.from_addr && m.subject)) { d = x; break; }
+    }
+    if (!d) console.log('  - 找不到有相关邮件的职位，跳过「打开邮件」');
+    else {
+      const m = d.emails[0];
+      const context = await browser.newContext({ ...devices[dev], serviceWorkers: 'block' });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+      const p = await context.newPage();
+      p.on('pageerror', e => pageErrors.push(e.message));
+      await p.route('**/*', r => r.request().method() === 'GET' ? r.continue() : r.abort());
+      try {
+        await p.goto(`${BASE}/?job=${d.job.id}`);
+        const a = p.locator('a.mail').first();
+        await a.waitFor({ timeout: 10000 });
+        const href = await a.getAttribute('href'), target = await a.getAttribute('target');
+        if (!ios) {
+          const want = `https://mail.google.com/mail/u/0/#all/${m.thread_id}`;
+          if (href !== want || target !== '_blank') throw new Error(`应该在新标签页打开 ${want}，实际 ${href} target=${target}`);
+        } else {
+          if (href !== 'googlegmail://') throw new Error(`地址应该是 googlegmail://，实际 ${href}`);
+          await p.evaluate(() => navigator.clipboard.writeText(''));
+          await a.scrollIntoViewIfNeeded();
+          await a.click();
+          await p.waitForTimeout(300);
+          const want = `from:${m.from_addr} "${m.subject.replace(/"/g, ' ').replace(/\s+/g, ' ').trim()}"`;
+          const got = await p.evaluate(() => navigator.clipboard.readText());
+          if (got !== want) throw new Error(`剪贴板应该是 ${JSON.stringify(want)}，实际 ${JSON.stringify(got)}`);
+        }
+        ok(`打开邮件 #${d.job.id}  ${ios ? '复制搜索词 + googlegmail://' : href.slice(0, 60)}`);
+      } catch (e) { fail(`${dev} 打开邮件：${e.message.split('\n')[0]}`); }
+      finally { await context.close(); }
     }
   }
   if (pageErrors.length) fail(`${dev} 脚本报错：${pageErrors.join(' | ')}`);

@@ -17,6 +17,21 @@
 
 ---
 
+## Open emails in the Gmail app on iPhone: copy a search for the message, then open the app
+2026-12-11 · 
+- 起因：用户要求点「打开邮件」直接打开 iPhone 上 Gmail App 里的那封邮件。之前是网页版链接（`https://mail.google.com/...`，新标签页），在主屏幕 PWA 里开在内嵌浏览器。
+- 改了什么：
+  - 查下来 iPhone 上没有能直接打开某一封邮件的链接（见顶部表格），用户选了「复制搜索词 + 打开 App」。
+  - iPhone 上点「打开邮件」（详情的相关邮件、未归类邮件弹层）和按邮件建的职位的「在 Gmail 打开」：把 `from:<发件人> "<标题>"` 复制到剪贴板，提示「已复制搜索词，到 Gmail 搜索框里粘贴」，再跳 `googlegmail://`。按邮件建的职位找不到对应邮件时还是 `googlechromes://` 网页版。
+  - 电脑上不变：网页版那一封，新标签页。
+- 文件：`static/index.html`（`mailSearch`、`mailLink`、新的 click 监听、相关邮件 / 未归类邮件 / 投递按钮三处）、`checks/ui_check.mjs`（按邮件建的职位在 iPhone 上的预期改成 `googlegmail://` + 搜索词；新增第 6 项「打开邮件」：电脑上的地址，iPhone 上点击后剪贴板内容）、`ARCHITECTURE.md`（5.6 表格 `source=email` 行、第 9 节网页 / iPhone、第 2 节和第 8、10 节的 ui_check 说明）、`CHANGELOG.md`（顶部表格加两行：`googlegmail:///cv=`、抓 HiringCafe）。
+- 数据：无。
+- 验证：
+  - `node checks/ui_check.mjs` 对正式服务通过（iPhone 13 和电脑两种尺寸，含新的「打开邮件」和按邮件建的职位）。
+  - 把相关邮件的链接临时改回网页版，ui_check 报「地址应该是 googlegmail://」，改回后通过。
+  - 没在真 iPhone 上试：`googlegmail://` 能不能从主屏幕 PWA 拉起 Gmail App、剪贴板写入在 iOS 上是否成功，都还要用户实际点一下确认。
+- 遗留：只能停在收件箱，要自己在搜索框粘贴；标题被改过（比如 Re:）的会话靠发件人 + 标题可能搜不到，搜不到时把引号里的部分删掉再搜。
+
 ## Ride out short network outages: wait and retry instead of reporting every source as failed
 2026-12-05 · 
 - 起因：2026-12-05 19:01 前后断网两三分钟。每分钟的邮件检查直接崩溃（退出码 1，触发 OnFailure 推送「抓取崩溃」）；19:04 的整轮抓取 SEEK、LinkedIn、Gmail 全部报 `Temporary failure in name resolution`，LinkedIn 还被当成登录失效、提示重新登录。网页顶部红条一直挂到下一轮。2026-12-03 18:00 SEEK 也有一次读超时。
@@ -91,6 +106,8 @@
 | SEEK 一键投链接投递页 `/job/<id>/apply` | 2026-11-27 | SEEK App 的通用链接排除了 `/job/*/apply`，iPhone 上只会开内嵌浏览器 |
 | `tools: []` 的精简 agy agent + `--json-schema` | 2026-11-26 | `--json-schema` 靠 agy 的 `finish` 工具交结果，`tools: []` 没有它，会反复重试 4 轮后放弃。当时以为精简 agent 都不能用；`agy_api` 0.2.0 改成 `tools: [finish]` 就能用，现在打分用的就是这种（见下面 2026-11-30 那条） |
 | 程序自己去 LinkedIn 搜这家公司的人，直接列出姓名和主页（找内推） | 2026-12-04 用户选择不做 | LinkedIn 对人员搜索盯得最紧，用抓取账号自动搜有被限制 / 封号的风险，免费账号每月还有搜索次数上限；用户以账号安全为先。改为只生成搜索链接，自己点开挑人。也没选「搜索引擎查 site:linkedin.com/in」：结果不全、常过时，还要搜索 API |
+| 用 `googlegmail:///cv=<会话id>/accountId=<n>` 在 iPhone 的 Gmail App 里直接打开某一封邮件 | 2026-12-11 查过后不用 | 没自己真机测；2026 年多个项目真机实测已失效（App 报 "Failed to understand link"），`googlegmail:///search?q=` 也一样，Gmail App 也不接管 `mail.google.com` 链接。改为复制搜索词 + 打开 App |
+| 抓 HiringCafe（hiringcafe.com） | 2026-12-11 试过后不做 | curl 直接 403；Playwright 控制的真 Chrome 首页偶尔能过，搜索页（`/classic?searchState=`）和 `/jobs/<关键词>` 弹 Cloudflare 人机验证（勾选框），不能自动点；老接口 `/api/search-jobs` 已不是现在的搜索方式（结果在页面 `__NEXT_DATA__` 里）；robots.txt 禁止 `?searchState=` / `?page=`。用户决定不接。没试过的路：在专用 profile 里手动过一次验证再让脚本沿用 |
 | 整轮抓完才统一打分 | 2026-11-26 | LinkedIn 一轮 7–10 分钟，新职位要等很久才有分数。改成后台边抓边打 |
 | 底部弹层用 JS 跟手指（touchmove 改 transform） | 2026-11-25 | 几种调法在 iPhone 上都发涩（每帧等主线程、Safari 网页限 60 帧）。改用原生 scroll-snap |
 | LinkedIn remote 参数 `f_WT=2`、关键词里写 "remote" | 2026-11-23 | `f_WT=2` 被新版页面删掉；关键词只是相关度加权。改用 `f_SAL` + 卡片地点筛 |
