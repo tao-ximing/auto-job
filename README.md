@@ -70,7 +70,7 @@ python3 run.py --only gmail          # sync Gmail only
 | `seek.py` | SEEK JSON API |
 | `linkedin.mjs` + `browser.mjs` | LinkedIn logged-in mode (dedicated Chrome profile) |
 | `linkedin_guest.py` | LinkedIn guest mode (automatic fallback) |
-| `ats.py` | Company career sites: public job APIs of 11 applicant tracking systems (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Breezy, BambooHR, Teamtailor, Workday, Oracle, PageUp); builds the company list from apply links, by guessing board names from company names, and by hand |
+| `ats.py` | Company career sites: public job APIs of 12 applicant tracking systems (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Breezy, BambooHR, Teamtailor, Rippling, Workday, Oracle, PageUp) plus amazon.jobs; builds the company list from apply links, by guessing board names from company names, and by hand |
 | `seek_links.mjs` | Company-site apply links for SEEK link-out jobs (opens the apply page in the logged-in profile and records the redirect) |
 | `rules.py` | Normalisation, filters, dedup scoring (pure functions) |
 | `ingest.py` | Ingest, filter, dedup, merge |

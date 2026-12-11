@@ -1,10 +1,12 @@
 """公司官网的招聘系统（ATS）：直接调各家公开的职位接口，不用登录、不开浏览器、不碰 LinkedIn 账号。
 
-支持：Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Workday、Oracle、PageUp。
+支持：Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Rippling、Workday、Oracle、PageUp，
+以及 Amazon 自己的招聘站（amazon.jobs，只拉澳洲）。
 不支持（2026-12-11 试过）：Dayforce（403）、LiveHire、SuccessFactors、iCIMS、JobAdder、Employment Hero（没有能直接用的公开接口）。
 
 公司名单（表 ats_boards）的来源（origin）：
-  apply_url  从 SEEK / LinkedIn 帖子的官网投递链接里认出来（discover_from_postings，每次抓官网前跑）
+  apply_url  从 SEEK / LinkedIn 帖子的官网投递链接里认出来（discover_from_postings，每次抓官网前跑）；
+             Greenhouse 的短链接（grnh.se）和挂在公司自己域名下的（带 gh_jid）要发请求才认得出（resolve_greenhouse）
   probe      库里的公司名转成代号，挨个招聘系统去试（probe_companies，每次最多 PROBE_PER_RUN 家；每家只试一次，记在 ats_probes）
   search     搜索引擎找到的（手动加）
   manual     网页上手动加的公司名或链接
@@ -29,9 +31,10 @@ from db import now
 from seek import html_to_text
 
 LABEL = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "smartrecruiters": "SmartRecruiters", "workable": "Workable",
-         "breezy": "Breezy", "bamboohr": "BambooHR", "teamtailor": "Teamtailor", "workday": "Workday", "oracle": "Oracle", "pageup": "PageUp"}
+         "breezy": "Breezy", "bamboohr": "BambooHR", "teamtailor": "Teamtailor", "rippling": "Rippling", "workday": "Workday",
+         "oracle": "Oracle", "pageup": "PageUp", "amazon": "Amazon"}
 # 能按公司代号试的。Workable 不在里面：试代号的请求一多它就一直回 429（2026-12-11 实测停 20 秒也不恢复），只从链接 / 手动加
-PROBE_ATS = ["greenhouse", "lever", "ashby", "smartrecruiters", "breezy", "bamboohr", "teamtailor"]
+PROBE_ATS = ["greenhouse", "lever", "ashby", "smartrecruiters", "breezy", "bamboohr", "teamtailor", "rippling"]
 PROBE_PER_RUN = 40
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
@@ -85,6 +88,8 @@ def utc(v):
         elif re.match(r"\d{4}-\d\d-\d\d", v):
             d = datetime.fromisoformat(v.replace("Z", "+00:00"))
             d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+        elif re.fullmatch(r"[A-Za-z]+ +\d{1,2}, \d{4}", v.strip()):   # Amazon：「December  3, 2026」
+            d = datetime.strptime(re.sub(r" +", " ", v.strip()), "%B %d, %Y").replace(tzinfo=timezone.utc)
         else:
             d = parsedate_to_datetime(v)
         return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -124,6 +129,12 @@ def parse_url(u):
         return "smartrecruiters", parts[0]
     if h == "apply.workable.com" and parts and parts[0] not in ("j", "api"):
         return "workable", parts[0]
+    if h == "ats.rippling.com":
+        p = lang(parts)
+        if p and p[0] not in ("api", "jobs"):
+            return "rippling", p[0]
+    if h in ("www.amazon.jobs", "amazon.jobs"):
+        return "amazon", "AUS"   # 一家公司一个站，只拉澳洲
     m = re.fullmatch(r"([a-z0-9-]+)\.(breezy\.hr|bamboohr\.com|teamtailor\.com)", h)
     if m and m.group(1) not in ("www", "app", "api", "career"):
         return {"breezy.hr": "breezy", "bamboohr.com": "bamboohr", "teamtailor.com": "teamtailor"}[m.group(2)], m.group(1)
@@ -143,6 +154,47 @@ def parse_url(u):
             if s.isdigit():
                 return "pageup", s
     return None
+
+
+def gh_jid(u):
+    """公司自己域名下的 Greenhouse 职位链接带 gh_jid=<职位 id>。"""
+    try:
+        v = urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("gh_jid", [None])[0]
+    except ValueError:
+        return None
+    return v if v and v.isdigit() else None
+
+
+def needs_resolve(u):
+    return (urllib.parse.urlparse(u or "").hostname or "").lower() == "grnh.se" or bool(gh_jid(u))
+
+
+def _final_url(u):
+    """跟完跳转后的地址（最后一跳是 404 等也返回它的地址）。限流、5xx、网络错误抛异常。"""
+    req = urllib.request.Request(u, headers={"user-agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.url
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or e.code >= 500:
+            raise
+        return e.url
+
+
+def resolve_greenhouse(u):
+    """grnh.se 短链接、公司自己域名下带 gh_jid 的链接 → ("greenhouse", 代号)；确定认不出返回 None，拿不准抛异常。
+    短链接跳到 job-boards.greenhouse.io/<代号>/… 或公司自己的域名；有 gh_jid 的，Greenhouse 的嵌入页
+    embed/job_app?token=<职位 id> 会跳到带 for=<代号> 的地址（职位下架了多半也会，2026-12-11 实测 Cribl、RELEX、Telix）。"""
+    if (urllib.parse.urlparse(u).hostname or "").lower() == "grnh.se":
+        u = _final_url(u)
+        k = parse_url(u)
+        if k:
+            return k
+    jid = gh_jid(u)
+    if not jid:
+        return None
+    k = parse_url(_final_url(f"https://boards.greenhouse.io/embed/job_app?token={jid}"))
+    return k if k and k[0] == "greenhouse" else None
 
 
 # ── 各招聘系统：board → [职位 dict]；需要单独拉 JD 的带 _detail ──
@@ -380,10 +432,51 @@ def fetch_pageup(pid):
                "url": it.findtext("link"), "apply_url": it.findtext("link"), "posted_at": utc(it.findtext("pubDate")), "description": desc}
 
 
+def fetch_rippling(slug):
+    for j in http(f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs"):
+        loc = (j.get("workLocation") or {}).get("label") or ""
+        yield {"id": j["uuid"], "title": j["name"], "location": loc, "country": None,
+               "remote": bool(re.search(r"\bremote\b", loc, re.I)) or None, "url": j.get("url"), "apply_url": j.get("url"),
+               "posted_at": None, "description": None, "company": None,
+               "_detail": f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs/{j['uuid']}"}
+
+
+def detail_rippling(j):
+    d = http(j["_detail"])
+    desc = d.get("description") or {}
+    j["description"] = text("\n".join(x for x in (desc.get("role"), desc.get("company")) if x)) if isinstance(desc, dict) else text(desc)
+    j["location"] = "; ".join(d.get("workLocations") or []) or j["location"]
+    j["remote"] = j["remote"] or bool(re.search(r"\bremote\b", j["location"], re.I)) or None
+    j["posted_at"] = utc(d.get("createdOn"))
+    j["work_type"] = (d.get("employmentType") or {}).get("id")
+    j["company"] = d.get("companyName")
+
+
+def fetch_amazon(country):
+    """Amazon 自己的招聘站，按国家拉（列表里就有完整 JD）。公司名按法人换成 LinkedIn 上的写法，去重才对得上。"""
+    offset, total = 0, None
+    while total is None or offset < total:
+        d = http(f"https://www.amazon.jobs/en/search.json?normalized_country_code%5B%5D={country}&result_limit=100&offset={offset}&sort=recent")
+        total, jobs = d.get("hits") or 0, d.get("jobs") or []
+        for j in jobs:
+            entity = j.get("company_name") or ""
+            desc = "\n".join(x for x in (j.get("description"), j.get("basic_qualifications"), j.get("preferred_qualifications")) if x)
+            url = "https://www.amazon.jobs" + (j.get("job_path") or "")
+            yield {"id": j.get("id_icims") or j["id"], "title": j["title"], "location": j.get("normalized_location") or j.get("location"),
+                   "country": j.get("country_code"), "remote": None, "url": url, "apply_url": j.get("url_next_step") or url,
+                   "posted_at": utc(j.get("posted_date")), "description": text(desc), "work_type": j.get("job_schedule_type"),
+                   "company": "Amazon Web Services (AWS)" if "web services" in entity.lower() else "Amazon"}
+        if not jobs:
+            break
+        offset += len(jobs)
+
+
 FETCH = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby, "smartrecruiters": fetch_smartrecruiters,
          "workable": fetch_workable, "breezy": fetch_breezy, "bamboohr": fetch_bamboohr, "teamtailor": fetch_teamtailor,
-         "workday": fetch_workday, "oracle": fetch_oracle, "pageup": fetch_pageup}
+         "rippling": fetch_rippling, "workday": fetch_workday, "oracle": fetch_oracle, "pageup": fetch_pageup, "amazon": fetch_amazon}
+JOB_COMPANY = {"amazon"}   # 一个站里有好几个公司名（法人）：入库用每个职位自己的公司名，不用名单上的
 DETAIL = {"smartrecruiters": lambda j, b: detail_smartrecruiters(j), "bamboohr": lambda j, b: detail_bamboohr(j),
+          "rippling": lambda j, b: detail_rippling(j),
           "workday": detail_workday, "oracle": detail_oracle}
 
 
@@ -399,6 +492,7 @@ def board_url(ats, board):
             "ashby": f"https://jobs.ashbyhq.com/{board}", "smartrecruiters": f"https://jobs.smartrecruiters.com/{board}",
             "workable": f"https://apply.workable.com/{board}", "breezy": f"https://{board}.breezy.hr",
             "bamboohr": f"https://{board}.bamboohr.com/careers", "teamtailor": f"https://{board}.teamtailor.com/jobs",
+            "rippling": f"https://ats.rippling.com/{board}/jobs", "amazon": "https://www.amazon.jobs/en/search?country=AUS",
             "pageup": f"https://careers.pageuppeople.com/{board}/cw/en/listing/"}[ats]
 
 
@@ -439,15 +533,33 @@ def add_board(conn, ats, board, company, origin):
 
 
 def discover_from_postings(conn):
-    """SEEK / LinkedIn 帖子的官网投递链接 → 名单。公司名用帖子上的（和 SEEK / LinkedIn 写法一致，去重才对得上）。"""
+    """SEEK / LinkedIn 帖子的官网投递链接 → 名单。公司名用帖子上的（和 SEEK / LinkedIn 写法一致，去重才对得上）。
+    Greenhouse 短链接 / gh_jid 链接要发请求才认得出：认过的（认出来没认出来都算）记在 kv.ats_gh_tried，以后不再请求；
+    拿不准的（网络、限流）不记，下次再试。"""
     have = {(r[0], r[1]) for r in conn.execute("SELECT ats, board FROM ats_boards")}
-    found = {}
-    for url, company in conn.execute("""SELECT json_extract(extra,'$.apply_url'), company FROM postings
-                                        WHERE source IN ('seek','linkedin') AND json_extract(extra,'$.apply_url') IS NOT NULL
-                                        ORDER BY first_seen"""):
+    rows = conn.execute("""SELECT json_extract(extra,'$.apply_url'), company FROM postings
+                           WHERE source IN ('seek','linkedin') AND json_extract(extra,'$.apply_url') IS NOT NULL
+                           ORDER BY first_seen""").fetchall()
+    r = conn.execute("SELECT value FROM kv WHERE key='ats_gh_tried'").fetchone()
+    tried = set(json.loads(r[0])) if r else set()
+    found, n_tried = {}, len(tried)
+    for url, company in rows:
         k = parse_url(url)
+        if not k and needs_resolve(url):
+            key = f"gh_jid:{gh_jid(url)}" if gh_jid(url) else url
+            if key in tried:
+                continue
+            try:
+                k = resolve_greenhouse(url)   # 网络请求：这期间不占写锁（上面已经读完）
+            except Exception as e:
+                print(f"[ats] Greenhouse 链接暂时认不出（{e}）：{url[:80]}", file=sys.stderr)
+                continue
+            tried.add(key)
         if k and k not in have and k not in found:
             found[k] = company
+    if len(tried) != n_tried:
+        conn.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('ats_gh_tried', ?)", (json.dumps(sorted(tried)),))
+        conn.commit()
     return sum(add_board(conn, ats, board, company, "apply_url") for (ats, board), company in found.items())
 
 
@@ -611,7 +723,7 @@ def crawl_board(b, cfg, known, search, throttled=None):
         remote = bool(j.get("remote")) or bool(re.search(r"\bremote\b", j.get("location") or "", re.I))
         url = j.get("url") or j.get("apply_url")
         yield {"source": "ats", "source_id": sid, "search": search, "url": url, "title": j["title"],
-               "company": b["company"] or j.get("company"), "location": (j.get("location") or ("Remote" if remote else ""))[:300] or None,
+               "company": (j.get("company") if ats in JOB_COMPANY else None) or b["company"] or j.get("company"), "location": (j.get("location") or ("Remote" if remote else ""))[:300] or None,
                "posted_at": j.get("posted_at"), "description": j.get("description"), "work_type": j.get("work_type"),
                "work_arrangement": "Remote" if remote else None, "salary": j.get("salary"),
                "extra": {"ats": ats, "board": board, "quick_apply": False, "apply_url": j.get("apply_url") or url}}

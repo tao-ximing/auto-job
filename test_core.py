@@ -493,6 +493,11 @@ class OfficialSites(unittest.TestCase):
             "https://x.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_9/job/12/": ("oracle", "x.fa.ocs.oraclecloud.com/CX_9"),
             "https://careers.pageuppeople.com/772/cw/en/job/508544/senior": ("pageup", "772"),
             "https://secure.dc2.pageuppeople.com/apply/533/gateway/Default.aspx?c=apply": ("pageup", "533"),
+            "https://ats.rippling.com/amber/jobs/c4e2da34?jobSite=LinkedIn": ("rippling", "amber"),
+            "https://ats.rippling.com/en-GB/loam-bio/jobs/38231c79": ("rippling", "loam-bio"),
+            "https://www.amazon.jobs/jobs/10456239/applied-science-intern?cmpid=x": ("amazon", "AUS"),
+            "https://grnh.se/y415sjc38us": None,                              # 短链接：要发请求才认得出（resolve_greenhouse）
+            "https://cribl.io/job-detail/?gh_jid=6227072004": None,           # 公司自己域名：同上
             "https://neara.com/company/careers?ashby_jid=7e8276c4": None,   # Ashby 挂在自己域名下：看不出代号
             "https://au.seek.com/job/1": None,
             "not a url": None,
@@ -645,6 +650,41 @@ class OfficialSites(unittest.TestCase):
         self.assertEqual(self.ats.discover_from_postings(self.c), 1)
         self.assertEqual(self.ats.discover_from_postings(self.c), 0)   # 已经有了
         self.assertEqual(self.c.execute("SELECT ats, board, company, origin FROM ats_boards").fetchone()[:], ("lever", "myob-2", "MYOB", "apply_url"))
+
+    def test_greenhouse_links_resolved_once(self):
+        # grnh.se 短链接 / 公司域名带 gh_jid：发请求认出代号；认过的（认没认出来都算）不再请求；网络拿不准的下次再试
+        urls = {"https://grnh.se/abc": "https://job-boards.greenhouse.io/roller/jobs/1?gh_src=abc",
+                "https://boards.greenhouse.io/embed/job_app?token=222": "https://job-boards.greenhouse.io/embed/job_app?for=relex&token=222",
+                "https://boards.greenhouse.io/embed/job_app?token=333": "https://boards.greenhouse.io/embed/job_app?token=333"}   # 认不出
+        calls, down = [], {"on": True}
+        def final(u):
+            calls.append(u)
+            if u.endswith("444") and down["on"]:
+                raise OSError("network down")
+            return urls.get(u, "https://job-boards.greenhouse.io/telix/jobs/444" if u.endswith("444") else u)
+        links = ["https://grnh.se/abc", "https://www.relexsolutions.com/careers/?gh_jid=222", "https://jobs.elastic.co/x/333?gh_jid=333",
+                 "https://telixpharma.com/careers/?gh_jid=444"]
+        for i, u in enumerate(links):
+            self.ing.add(other_post(i) | {"extra": {"quick_apply": False, "apply_url": u}, "company": f"Co{i}"}); self.c.commit()
+        with self.mock.patch.object(self.ats, "_final_url", final):
+            self.assertEqual(self.ats.discover_from_postings(self.c), 2)          # roller、relex；444 断网，333 认不出
+            self.assertEqual(sorted(r[0] for r in self.c.execute("SELECT board FROM ats_boards")), ["relex", "roller"])
+            calls.clear(); down["on"] = False
+            self.assertEqual(self.ats.discover_from_postings(self.c), 1)          # 只再请求断网那条
+            self.assertEqual(calls, ["https://boards.greenhouse.io/embed/job_app?token=444"])
+            calls.clear()
+            self.assertEqual(self.ats.discover_from_postings(self.c), 0)
+            self.assertEqual(calls, [])
+
+    def test_amazon_uses_each_jobs_company(self):
+        # Amazon 一个站里好几个法人：入库用每个职位自己的公司名（已换成 LinkedIn 的写法），不用名单上的
+        self.board("amazon", "AUS", "Amazon")
+        jobs = [{"id": "1", "title": "Forward Deployed Engineer", "location": "Melbourne, Victoria, AUS", "country": "AUS", "url": "u1",
+                 "description": "x " * 50, "company": "Amazon Web Services (AWS)"}]
+        with self.mock.patch.dict(self.ats.FETCH, {"amazon": lambda b: iter(jobs)}):
+            self.ats.crawl(self.c, self.ing, self.cfg)
+        self.assertEqual(self.c.execute("SELECT company FROM postings WHERE source='ats'").fetchone()[0], "Amazon Web Services (AWS)")
+        self.assertEqual(self.ats.utc("December  3, 2026"), "2026-12-03T00:00:00Z")   # Amazon 的日期写法
 
     def test_probe_name_check(self):
         """接口给了公司名的，要和我们的对得上，防止同一个代号是别家公司。"""

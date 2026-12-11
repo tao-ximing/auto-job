@@ -17,8 +17,31 @@
 
 ---
 
-## Pull jobs straight from company career sites: 11 applicant tracking systems, deduplicated with SEEK and LinkedIn
+## Recognise Greenhouse short and company-domain links, and add Rippling and Amazon to the career sites
 2026-12-11 · 
+- 起因：用户问认不出的招聘系统能不能像 LinkedIn 那样用浏览器点。按投递系统统计了库里 1070 条带官网链接的帖子，没有公开接口的那几种系统很少（见顶部表格），用户同意不开浏览器；统计里发现 Greenhouse 的短链接和挂在公司自己域名下的链接（约 20 家）没认出来，另有 Rippling（5 家）和 Amazon 有公开接口。
+- 改了什么：
+  - Greenhouse 短链接（`grnh.se`）跟跳转认出代号；公司自己域名下带 `gh_jid` 的，请求 Greenhouse 的嵌入页 `embed/job_app?token=<职位 id>`，它会跳到带 `for=<代号>` 的地址。每条链接只请求一次（记在 `kv.ats_gh_tried`），网络拿不准的下次再试。
+  - 新系统 Rippling：列表 + 详情（JD、公司名、发布时间），也加进按公司名试代号。
+  - Amazon（amazon.jobs）：按国家拉澳洲，列表里就有完整 JD。法人名换成 LinkedIn 的写法（带 Web Services 的是「Amazon Web Services (AWS)」，其余「Amazon」），每个职位用自己的公司名。
+  - `ats.utc` 认 Amazon 的日期写法（「December  3, 2026」）。
+- 文件：`ats.py`（`LABEL`、`PROBE_ATS`、`utc`、`parse_url`、`gh_jid`、`needs_resolve`、`_final_url`、`resolve_greenhouse`、`fetch_rippling`、`detail_rippling`、`fetch_amazon`、`JOB_COMPANY`、`board_url`、`crawl_board`、`discover_from_postings`）、`test_core.py`（`OfficialSites` 加 2 个、`test_parse_url` 加 5 种链接）、`ARCHITECTURE.md`（第 2 节、`kv` 键 `ats_gh_tried`、`ats_boards` 的 `ats` / `board`、5.7 表格和名单说明、第 7、8、11 节）、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`（顶部表格加一行；补上一条的提交号）。
+- 数据：
+  - 名单新加 22 家（2026-12-11）：Greenhouse 16（短链接 / 自有域名认出来的，Afterpay / Cash App 的短链接都跳到 Block 的招聘页）、Rippling 5、Amazon 1。`kv.ats_gh_tried` 记了 28 条。
+  - 手动改：`greenhouse:block` 的公司名改成 Afterpay（原来是第一条帖子上的 Cash App；LinkedIn 上 4 条里 3 条写 Afterpay）；`amazon:AUS` 的公司名改成 Amazon（只在名单上显示，入库用每个职位自己的）。
+  - 抓取后（`runs` 1433）：Amazon 65 条（24 条和 LinkedIn 已有的合并）、新认出的 Greenhouse 公司 23 条（15 条合并）、Rippling 10 条（6 条合并）。Cribl 的 Greenhouse 页 404，自动关掉。
+- 验证：
+  - `python3 -m unittest test_core`、`python3 -m unittest test_rules`、`python3 docs_check.py`、`node checks/ui_check.mjs` 都通过（test_core 36 个）。
+  - 改坏 2 处，各自的测试都失败：断网时把链接记成认过、Amazon 用名单上的公司名。
+  - 真实接口：`resolve_greenhouse` 认出 ROLLER、Block、RELEX，Elastic 认不出（嵌入页直接 404，不跳）；`python3 ats.py fetch rippling amber / infoxchange`、`fetch amazon AUS`（65 条，Amazon 52、AWS 13）。
+  - 整轮 `python3 run.py --only ats`（不推送）：151 家，出错 1 家（Cribl），看到 495 条、新增 103 条，用时 10.0 分钟（新加的 22 家第一次拉）。
+- 遗留：
+  - 一个招聘页挂好几个品牌的（Block）只能填一个公司名，Square / Cash App 的职位和 LinkedIn 上的对不上。
+  - Elastic 这种嵌入页不跳的认不出，靠按公司名试代号。
+  - Amazon 职位名带 Engineer 的数据中心技术员也会进来，靠过滤和打分排后。
+
+## Pull jobs straight from company career sites: 11 applicant tracking systems, deduplicated with SEEK and LinkedIn
+2026-12-11 · d74d321
 - 起因：用户想找 SEEK / LinkedIn 上没发出来的职位，要求把公司官网的招聘系统也加进来一起去重（「还有啥别的招聘系统么，要加就都加上呗」）；又问公司名单怎么来，选了自动建名单 + 网页上手动加。
 - 改了什么：
   - 新来源 `ats`（网页上叫「官网」）：调 11 种招聘系统的公开职位接口（Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Workday、Oracle HCM、PageUp），不登录、不开浏览器。按职位名（工程 / AI 类）和地点（墨尔本、澳洲远程、只写 Australia 的）筛，新职位拉 JD 后和 SEEK / LinkedIn 一起入库、去重、打分、推送。整轮抓取里约 3 小时跑一次（`--ats-min-interval`，默认 170 分钟），定时器不用改。
@@ -135,6 +158,7 @@
 | 用 `googlegmail:///cv=<会话id>/accountId=<n>` 在 iPhone 的 Gmail App 里直接打开某一封邮件 | 2026-12-11 查过后不用 | 没自己真机测；2026 年多个项目真机实测已失效（App 报 "Failed to understand link"），`googlegmail:///search?q=` 也一样，Gmail App 也不接管 `mail.google.com` 链接。改为复制搜索词 + 打开 App |
 | 抓 Indeed | 2026-12-11 决定不做（没试） | 用户问 Indeed 为什么没人联系；当时的判断：澳洲 Indeed 上的职位很多是从 SEEK / 公司官网转过来的，抓了主要是重复；反爬严。改为直接抓公司官网的招聘系统 |
 | 接 Dayforce、LiveHire、SuccessFactors、iCIMS、JobAdder、Employment Hero、Recruitee 的招聘页 | 2026-12-11 试过后不做 | Dayforce 接口 403；其他几个没找到能直接用的公开职位接口（Recruitee 没找到澳洲公司的样本验证）。这些公司的职位仍可能从 SEEK / LinkedIn 来 |
+| 没有公开接口的招聘系统（Dayforce、SuccessFactors、iCIMS、LiveHire、JobAdder）改用浏览器像 LinkedIn 那样点 | 2026-12-11 用户同意不做 | 库里 1070 条带官网链接的帖子（2026-12-11 统计）：Dayforce、iCIMS 0 条，SuccessFactors 6 条 3 家，LiveHire 7 条 5 家，JobAdder 11 条 7 家（多数是中介）。每个系统、每个自建站都要单独写页面脚本，改版就坏，还和 LinkedIn / SEEK 抢浏览器 profile。剩下认不出的链接多是 AI 训练零工、中介 / 聚合站、大公司自建站。改为把已支持系统里没认出的链接（Greenhouse 短链接 / 自有域名）认出来，加 Rippling 和 Amazon |
 | Workable 按公司名试代号 | 2026-12-11 试过后不做 | 试几十个代号后 `apply.workable.com` 一直回 429（`retry-after: 0`，停 20 秒也不恢复）。Workable 只从链接 / 手动加 |
 | 用 origin / referer 头解决 Workday 拉详情的 429 | 2026-12-11 试过 | 同一个请求带不带这些头都是时好时坏，限流是按 IP、跨公司的。改为被限流就同一系统剩下的下一轮再拉 |
 | 抓 HiringCafe（hiringcafe.com） | 2026-12-11 试过后不做 | curl 直接 403；Playwright 控制的真 Chrome 首页偶尔能过，搜索页（`/classic?searchState=`）和 `/jobs/<关键词>` 弹 Cloudflare 人机验证（勾选框），不能自动点；老接口 `/api/search-jobs` 已不是现在的搜索方式（结果在页面 `__NEXT_DATA__` 里）；robots.txt 禁止 `?searchState=` / `?page=`。用户决定不接。没试过的路：在专用 profile 里手动过一次验证再让脚本沿用 |

@@ -61,7 +61,7 @@ python3 run.py --only gmail          # 只同步 Gmail
 | `seek.py` | SEEK JSON 接口 |
 | `linkedin.mjs` + `browser.mjs` | LinkedIn 登录模式（专用 Chrome profile） |
 | `linkedin_guest.py` | LinkedIn 不登录模式（自动兜底） |
-| `ats.py` | 公司官网招聘系统：11 种 ATS 的公开职位接口（Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Workday、Oracle、PageUp）；公司名单从官网投递链接认、按公司名试代号、手动加 |
+| `ats.py` | 公司官网招聘系统：12 种 ATS 的公开职位接口（Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Rippling、Workday、Oracle、PageUp），加上 amazon.jobs；公司名单从官网投递链接认、按公司名试代号、手动加 |
 | `seek_links.mjs` | SEEK 外部投递职位的官网链接（登录 profile 打开投递页，记下跳转地址） |
 | `rules.py` | 规范化、过滤、去重打分（纯函数） |
 | `ingest.py` | 入库、过滤、去重、合并 |
