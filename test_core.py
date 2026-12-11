@@ -461,6 +461,69 @@ class NetworkBlips(unittest.TestCase):
                 r.gmail_poll()
 
 
+class Referrals(unittest.TestCase):
+    """找内推：大厂名单（完整匹配、网页增删）、联系人按公司记、5 天没回提示跟进、列表 / 详情带上这些。"""
+
+    def setUp(self):
+        import referral, web
+        self.r, self.web = referral, web
+        self.c = connect(os.path.join(_TMP, f"ref_{self._testMethodName}.db"))
+
+    def test_big_companies_match_whole_name(self):
+        t = self.r.big_table(self.c)
+        for n in ["Kmart Australia Limited", "CommBank", "Commonwealth Bank of Australia", "PwC Australia", "Westpac Group",
+                  "Amazon Web Services (AWS)", "Chemist Warehouse", "Deloitte", "Australia and New Zealand Banking Group Limited"]:
+            self.assertTrue(self.r.is_big(t, n), n)
+        for n in ["Bendigo Kangan Institute", "Lawson Delaney", "CyberCX, Part of Accenture", "Target Recruitment", ""]:
+            self.assertFalse(self.r.is_big(t, n), n)   # 只是包含大厂的词，不算
+
+    def test_big_overrides(self):
+        self.r.set_big(self.c, "Heidi Health Pty Ltd", True)
+        self.r.set_big(self.c, "Deloitte Australia", False)
+        t = self.r.big_table(self.c)
+        self.assertTrue(self.r.is_big(t, "Heidi Health"))
+        self.assertFalse(self.r.is_big(t, "Deloitte"))
+        o = self.r.overrides_list(self.c)
+        self.assertEqual((o["added"], o["removed"]), (["Heidi Health Pty Ltd"], ["Deloitte"]))
+        self.r.set_big(self.c, "Deloitte", True)   # 恢复
+        self.assertTrue(self.r.is_big(self.r.big_table(self.c), "Deloitte Australia"))
+        self.assertEqual(self.r.overrides_list(self.c)["removed"], [])
+        self.r.set_big(self.c, "Heidi Health", False)   # 自己加的去掉：不留「不算大厂」记录
+        self.assertEqual(self.r.overrides_list(self.c), {"added": [], "removed": [], "seed": len(self.r.BIG_SEED)})
+
+    def test_referrals_shared_by_company_and_followup(self):
+        a = self.r.save(self.c, {"company": "Kmart Australia Limited", "name": "Alex", "contacted_at": "2026-01-01"})
+        self.r.save(self.c, {"company": "Kmart", "name": "Sam"})                      # 今天联系的
+        self.assertEqual([x["name"] for x in self.r.list_for(self.c, "KMART AUSTRALIA")], ["Sam", "Alex"])   # 同一家公司共用
+        self.assertEqual([x["due"] for x in self.r.list_for(self.c, "Kmart")], [False, True])   # 联系了很久没回：该跟进
+        self.assertEqual(self.r.summary(self.c)["kmart"], {"n": 2, "due": 1, "referred": 0})
+        b = self.r.save(self.c, {"id": a["id"], "name": "Alex", "status": "referred"})   # 改状态不动联系日期
+        self.assertEqual((b["status"], b["contacted_at"], b["due"]), ("referred", "2026-01-01T00:00:00Z", False))
+        self.assertEqual(self.r.summary(self.c)["kmart"], {"n": 2, "due": 0, "referred": 1})
+        with self.assertRaises(ValueError):
+            self.r.save(self.c, {"company": "Kmart", "name": "X", "status": "ghosted"})
+        with self.assertRaises(ValueError):
+            self.r.save(self.c, {"company": "Kmart", "name": ""})
+        self.assertIsNone(self.r.save(self.c, {"id": 999, "name": "Nobody"}))
+        self.assertTrue(self.r.delete(self.c, a["id"]))
+        self.assertEqual(len(self.r.list_for(self.c, "Kmart")), 1)
+
+    def test_web_lists_big_and_referrals(self):
+        ing = Ingestor(self.c)
+        ing.add(post(company="Kmart Australia Limited")); ing.add(other_post(2)); self.c.commit()
+        self.c.execute("UPDATE jobs SET llm_score=50")   # 打过分才在待处理里显示
+        self.c.commit()
+        self.r.save(self.c, {"company": "Kmart", "name": "Alex"})
+        jobs = {j["company"]: j for j in self.web.list_jobs(self.c, "all", "", "")}
+        self.assertTrue(jobs["Kmart Australia Limited"]["big"])
+        self.assertEqual(jobs["Kmart Australia Limited"]["ref"], {"n": 1, "due": 0, "referred": 0})
+        self.assertFalse(jobs["Other2 Co"]["big"])
+        self.assertIsNone(jobs["Other2 Co"]["ref"])
+        d = self.web.job_detail(self.c, jobs["Kmart Australia Limited"]["id"])
+        self.assertTrue(d["job"]["big"])
+        self.assertEqual([x["name"] for x in d["referrals"]], ["Alex"])
+
+
 class OfficialSites(unittest.TestCase):
     """公司官网招聘系统（ats.py）：链接认得出、地点筛得对、入库和 SEEK 去重、单家出错 / 断网不拖垮整轮、断网时不把公司记成"没有招聘页"。"""
 

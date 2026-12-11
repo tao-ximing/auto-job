@@ -138,6 +138,18 @@ CREATE TABLE IF NOT EXISTS ats_boards (                -- 要抓官网职位的�
   error TEXT,                                        -- 上次出错的原因；NULL = 正常
   UNIQUE (ats, board)
 );
+CREATE TABLE IF NOT EXISTS referrals (                 -- 找内推联系的人（referral.py）；按公司记，同一家的几个职位共用
+  id INTEGER PRIMARY KEY,
+  company_key TEXT NOT NULL,                         -- referral.company_key(公司名)
+  company TEXT,                                      -- 加的时候的公司名（展示用）
+  name TEXT NOT NULL,                                -- 联系人
+  url TEXT,                                          -- 对方的 LinkedIn 等
+  status TEXT NOT NULL DEFAULT 'contacted',          -- contacted / replied / referred / declined（referral.REF_STATUSES）
+  note TEXT,
+  contacted_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS referrals_company ON referrals(company_key);
 CREATE TABLE IF NOT EXISTS ats_probes (                -- 按公司名试过代号的公司（每家只试一次）
   company_norm TEXT PRIMARY KEY,
   company TEXT,

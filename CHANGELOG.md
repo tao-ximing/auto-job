@@ -17,8 +17,28 @@
 
 ---
 
-## Recognise Greenhouse short and company-domain links, and add Rippling and Amazon to the career sites
+## Treat well-known companies as referral-first, and show one apply button when several sources lead to the same page
 2026-12-11 · 
+- 起因：用户说大厂不找人内推基本不理（多年的经验：只有刚毕业投 graduate 岗和找人内推的时候有回音，德勤都不回）。大厂指澳洲叫得上名字的公司（Amazon、Google、四大、Kmart、Officeworks、Chemist Warehouse……），不是按招聘系统分；三样都要：标出大厂、内推联系记录、校友 / 前同事搜索链接。
+- 改了什么：
+  - 大厂名单：代码里约 100 家（`referral.BIG_SEED`，每家几种写法），按公司名去掉后缀后**完整相等**匹配，相近的小公司不会算进来。网页上详情「⋯」可以「标为大厂 / 不算大厂」，「我的」页列出自己加的和去掉的、可撤销。
+  - 大厂职位：卡片上「先找内推」（待处理、还没人帮推时）；详情里找人区块改名「大厂：先找内推」并**放到投递按钮前面**。不是大厂的照旧在后面。
+  - 内推联系记录：详情里「+ 记一个联系的人」（名字、LinkedIn 链接、联系日期、状态：已联系 / 回复了 / 已帮我推 / 不帮忙、备注），按公司记，同一家公司的职位共用。已联系 5 天还没回的标「该跟进了」，卡片上显示「内推该跟进」「有人帮推」「已联系 N 人」。
+  - 校友 / 前同事：「我的」页多了「找内推」分组（学校、以前的公司，逗号分隔），每一项在详情里多一个 LinkedIn 人员搜索链接。还是只生成链接，程序不去 LinkedIn 搜人。
+  - 投递按钮去重：用户看截图问 REA 的职位为什么有两个投递链接。加了官网来源后，LinkedIn 帖子的官网链接（多带 `?source=LinkedIn`）和官网抓到的是同一页，详情里每条帖子一个按钮就成了两个一样的。现在地址去掉 `?` 后面的部分相同的只给一个按钮（`applyKey`、`applyGroups`），留排在前面那条的。库里 542 个多来源职位里 195 个原来有这种重复按钮（2026-12-11 按同样的规则统计）。
+- 文件：`referral.py`（新）、`db.py`（表 `referrals`）、`web.py`（`list_jobs` 的 `big` / `ref`、`job_detail` 的 `job.big` / `referrals`、`GET/POST /api/bigco`、`POST /api/referrals`、`POST /api/referrals/<id>/delete`）、`static/index.html`（`applyKey`、`applyGroups`、投递按钮的 `data-pi`；`referralHtml` 加大厂标题、联系人、校友 / 前同事链接，`refSheet`、`refProfile`、`REF_STATUS`、卡片标签、`moreSheet` 的大厂开关、「我的」页的「找内推」默认项和「大厂（先找内推）」、启动时读个人资料）、`test_core.py`（新增 `Referrals` 4 个）、`checks/ui_check.mjs`（第 3 项投递按钮按 `data-pi` 找，合成一个的只比去掉 `?` 后的地址，并检查没有两个按钮投到同一页；第 5 项加大厂样本、检查找人区块在投递按钮前 / 后、链接数按个人资料算，普通样本只挑非大厂）、`ARCHITECTURE.md`（第 2 节、`kv` 的 `profile` / `big_companies`、新表 `referrals`、5.6、新 5.8、第 6、8、9、10、11 节）、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`（顶部表格加一行；补上一条的提交号）。
+- 数据：改表前备份 `jobs.db-before-referrals-20261211`（项目目录，不进 git）。新表由 `db.connect()` 建，老数据不动。点页面测试时加的联系人、标的大厂（Bosch）都已删掉，`kv.big_companies` 已清空（2026-12-11 确认 `referrals` 0 行）。
+- 验证：
+  - `python3 -m unittest test_core`（40 个）、`python3 -m unittest test_rules`、`python3 docs_check.py`、`node checks/ui_check.mjs`（iPhone 和电脑，含大厂样本 REA Group #794）都通过。
+  - 库里的公司名过一遍：Kmart Australia Limited、CommBank / Commonwealth Bank、PwC Australia、Westpac Group、Coles Group、Amazon Web Services (AWS)、Australia and New Zealand Banking Group Limited 等认成大厂；Bendigo Kangan Institute、Lawson Delaney、Renaissance InfoSystems、CyberCX, Part of Accenture 不算。
+  - Playwright 在 iPhone 尺寸点了一遍：记一个联系人（12/1 联系的显示「10 天没回，该跟进了」，列表 `ref` 是 `{n:1, due:1}`）、改成「已帮我推」、删除；给 Bosch 标为大厂后详情标题变「大厂：先找内推」，在「我的」页去掉。这一步发现两个问题并修了、补了测试：去掉自己加的公司会被记成「不算大厂」（显示小写代号）；恢复初始名单里的公司会被记成「自己加的」。
+- 遗留：
+  - 名单是手写的，漏的靠网页上标；公司名写法差太多（只写子品牌等）对不上。
+  - 联系人按公司名对，同一家公司不同写法（`company_key` 不同）看不到彼此的记录。
+  - 标「已帮我推」不自动改职位状态，投了要自己点「已投」。
+
+## Recognise Greenhouse short and company-domain links, and add Rippling and Amazon to the career sites
+2026-12-11 · 5d1b9c2
 - 起因：用户问认不出的招聘系统能不能像 LinkedIn 那样用浏览器点。按投递系统统计了库里 1070 条带官网链接的帖子，没有公开接口的那几种系统很少（见顶部表格），用户同意不开浏览器；统计里发现 Greenhouse 的短链接和挂在公司自己域名下的链接（约 20 家）没认出来，另有 Rippling（5 家）和 Amazon 有公开接口。
 - 改了什么：
   - Greenhouse 短链接（`grnh.se`）跟跳转认出代号；公司自己域名下带 `gh_jid` 的，请求 Greenhouse 的嵌入页 `embed/job_app?token=<职位 id>`，它会跳到带 `for=<代号>` 的地址。每条链接只请求一次（记在 `kv.ats_gh_tried`），网络拿不准的下次再试。
@@ -162,6 +182,7 @@
 | Workable 按公司名试代号 | 2026-12-11 试过后不做 | 试几十个代号后 `apply.workable.com` 一直回 429（`retry-after: 0`，停 20 秒也不恢复）。Workable 只从链接 / 手动加 |
 | 用 origin / referer 头解决 Workday 拉详情的 429 | 2026-12-11 试过 | 同一个请求带不带这些头都是时好时坏，限流是按 IP、跨公司的。改为被限流就同一系统剩下的下一轮再拉 |
 | 抓 HiringCafe（hiringcafe.com） | 2026-12-11 试过后不做 | curl 直接 403；Playwright 控制的真 Chrome 首页偶尔能过，搜索页（`/classic?searchState=`）和 `/jobs/<关键词>` 弹 Cloudflare 人机验证（勾选框），不能自动点；老接口 `/api/search-jobs` 已不是现在的搜索方式（结果在页面 `__NEXT_DATA__` 里）；robots.txt 禁止 `?searchState=` / `?page=`。用户决定不接。没试过的路：在专用 profile 里手动过一次验证再让脚本沿用 |
+| 按招聘系统（Workday / Oracle / SuccessFactors / PageUp）或同时开着的职位数判断大厂 | 2026-12-11 用户否决（没做） | 用户说的大厂是「澳洲叫得上名字的公司」（Amazon、Google、四大、Kmart、Officeworks、Chemist Warehouse……），和用什么招聘系统无关。改为手写名单 + 网页增删、按公司名完整匹配 |
 | 整轮抓完才统一打分 | 2026-11-26 | LinkedIn 一轮 7–10 分钟，新职位要等很久才有分数。改成后台边抓边打 |
 | 底部弹层用 JS 跟手指（touchmove 改 transform） | 2026-11-25 | 几种调法在 iPhone 上都发涩（每帧等主线程、Safari 网页限 60 帧）。改用原生 scroll-snap |
 | LinkedIn remote 参数 `f_WT=2`、关键词里写 "remote" | 2026-11-23 | `f_WT=2` 被新版页面删掉；关键词只是相关度加权。改用 `f_SAL` + 卡片地点筛 |

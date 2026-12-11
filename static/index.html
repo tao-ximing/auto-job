@@ -124,6 +124,9 @@ main { min-height: 0; }
 .links { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .link-btn { display: flex; align-items: center; gap: 10px; background: var(--panel); border-radius: 12px; padding: 12px 14px; color: var(--ink); }
 .link-btn .src { font-weight: 600; }
+.ref-row { display: flex; align-items: center; gap: 8px; width: 100%; background: var(--panel); border: 0; border-radius: 12px; padding: 10px 14px; margin-bottom: 6px; color: var(--ink); font: inherit; text-align: left; }
+.ref-row .nm { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-row .sm { color: var(--muted); font-size: 12px; }
 .link-btn .sm { color: var(--muted); font-size: 13px; flex: 1; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-btn svg { color: var(--accent); width: 18px; height: 18px; }
 .sec .link-btn { background: var(--bg); }   /* 卡片里的按钮（找人内推）换底色，不然和卡片分不出来 */
@@ -260,6 +263,14 @@ const isQuick = p => !!p.quick_apply;
 // 投递链接：一键投的打开 SEEK / LinkedIn 职位页（会交给 App；SEEK App 不接 /apply 投递页）；
 // 外部投递的有官网链接（apply_url）就直接打开官网，没有就打开职位页
 const applyUrl = p => ((p.extra || p).quick_apply ? null : (p.extra || p).apply_url) || p.url;
+// 同一个职位的几个来源投到同一个页面时只给一个按钮（LinkedIn 的官网链接常多带 ?source=LinkedIn，和官网抓到的是同一页）：
+// 比较时去掉 ? 和 # 后面的部分、结尾的 /，域名不分大小写。留排在前面的那个；data-pi 记下这个按钮代表哪几个来源（ui_check 用）
+const applyKey = u => { try { const x = new URL(u); return x.host.toLowerCase() + x.pathname.replace(/\/+$/, ''); } catch { return u; } };
+function applyGroups(postings) {
+  const by = new Map();
+  postings.forEach((p, i) => { const k = applyKey(applyUrl(p)); by.has(k) ? by.get(k).push(i) : by.set(k, [i]); });
+  return [...by.values()];
+}
 const SRC = { seek: 'SEEK', linkedin: 'LinkedIn', ats: '官网', email: 'Gmail' };   // email：搜不到职位帖子，按邮件建的职位；ats：公司官网招聘系统（ats.py）
 // 邮件标签：邮件说明的职位状态，和职位状态用同一套名字（STATUS）；没认出来的显示"邮件"
 const MAIL_CLS = { rejected: 'bad', interview: 'ok', offer: 'ok', assessment: 'warn' };
@@ -325,20 +336,50 @@ function peopleSearch(company, extra, network) {
   if (network) q.set('network', JSON.stringify(network));
   return 'https://www.linkedin.com/search/results/people/?' + q.toString().replace(/\+/g, '%20');   // 空格用 %20（LinkedIn 自己的链接也这样）
 }
-function referralHtml(j, postings) {
+// 大厂（referral.BIG_SEED + 网页上的增删）冷投基本没回音（用户多年的经验，2026-12-11）：详情里「先找内推」放到投递按钮前面。
+// 联系过的人按公司记（同一家的几个职位共用），已联系 5 天没回的提示跟进（referral.FOLLOWUP_DAYS）。
+const REF_STATUS = { contacted: '已联系', replied: '回复了', referred: '已帮我推', declined: '不帮忙' };
+const splitList = v => (v || '').split(/[,，;；\n]/).map(x => x.trim()).filter(Boolean);
+// 校友 / 前同事：「我的」页「找内推」分组里的「学校」「以前的公司」（逗号分隔，写 LinkedIn 上的名字）
+function refProfile() {
+  const it = l => (state.profile || []).find(i => i.group === '找内推' && i.label === l)?.value;
+  return { schools: splitList(it('学校')), past: splitList(it('以前的公司')) };
+}
+function referralHtml(j, postings, refs) {
   const company = companyName(j.company);
   if (!company) return '';
   const agency = postings.length > 0 && postings.every(p => p.is_agency);
+  const me = refProfile();
   const items = [
     ['二度人脉', '有共同好友，可以请人介绍', peopleSearch(company, '', ['S'])],
+    ...me.schools.map(x => [`校友 · ${x}`, '同校的人', peopleSearch(company, `"${x}"`)]),
+    ...me.past.map(x => [`前同事 · ${x}`, '以前在同一家公司的人', peopleSearch(company, `"${x}"`)]),
     ['工程师', '同行，适合直接请内推', peopleSearch(company, '(engineer OR developer)')],
     ['招聘 / HR', 'recruiter、talent acquisition', peopleSearch(company, '(recruiter OR "talent acquisition")')],
   ];
-  return `<div class="sec"><h3>找人内推</h3>
+  return `<div class="sec"><h3>${j.big ? '大厂：先找内推' : '找内推'}</h3>
+    ${j.big ? '<div class="d-sub" style="margin-bottom:8px">冷投大厂基本没回音。先找人推，对方推了再投（推荐人常会给内部投递链接）。</div>' : ''}
     ${agency ? '<div class="d-sub" style="margin-bottom:6px">这是中介发的帖子，下面搜的是中介公司的人，不是招人的公司。</div>' : ''}
+    ${(refs || []).map(r => `<button class="ref-row" data-rf-edit="${r.id}"><span class="nm">${esc(r.name)}</span>
+      <span class="chip ${r.status === 'referred' ? 'ok' : r.due ? 'warn' : ''}">${r.due ? `${r.days} 天没回，该跟进了` : REF_STATUS[r.status] || r.status}</span>
+      <span class="sm">${fmt(r.contacted_at).split(' ')[0]}</span></button>`).join('')}
+    <div class="row-btns" style="margin:4px 0 10px"><button class="btn" data-rf-edit="new">+ 记一个联系的人</button></div>
     <div class="links" style="margin-top:0">${items.map(([label, sm, url]) => { const l = extLink(url);
-      return `<a class="link-btn" data-ref="1" href="${esc(l.href)}"${l.target} rel="noopener"><span class="src">${label}</span><span class="sm">${sm}</span>${ICON.ext}</a>`; }).join('')}</div>
-    <div class="d-sub" style="margin-top:6px">在 LinkedIn 搜「${esc(company)}」、澳大利亚的人（也会搜到以前在这里工作过的）。</div></div>`;
+      return `<a class="link-btn" data-ref="1" href="${esc(l.href)}"${l.target} rel="noopener"><span class="src">${esc(label)}</span><span class="sm">${sm}</span>${ICON.ext}</a>`; }).join('')}</div>
+    <div class="d-sub" style="margin-top:6px">在 LinkedIn 搜「${esc(company)}」、澳大利亚的人（也会搜到以前在这里工作过的）。${me.schools.length || me.past.length ? '' : '在「我的」页「找内推」里填学校和以前的公司，这里会多出校友、前同事。'}</div></div>`;
+}
+function refSheet(id) {
+  const r = id === 'new' ? { name: '', url: '', status: 'contacted', note: '', contacted_at: new Date().toISOString() }
+    : (state.job.referrals || []).find(x => x.id === Number(id));
+  if (!r) return;
+  const l = r.url ? extLink(r.url) : null;
+  openSheet(`<h4>${id === 'new' ? '记一个联系的人' : '联系记录'}</h4><p>${esc(companyName(state.job.job.company))}：同一家公司的职位共用这些记录</p>
+    <input class="field" id="rf-name" placeholder="名字" value="${esc(r.name)}" style="margin-bottom:8px">
+    <input class="field" id="rf-url" placeholder="对方的 LinkedIn 链接（可留空）" value="${esc(r.url || '')}" style="margin-bottom:8px">
+    <input class="field" id="rf-date" type="date" value="${esc((r.contacted_at || '').slice(0, 10))}" style="margin-bottom:8px">
+    <div class="sheet-list" id="rf-status">${Object.entries(REF_STATUS).map(([k, v]) => `<button data-rf-status="${k}" class="${k === r.status ? 'on' : ''}"><span>${v}</span></button>`).join('')}</div>
+    <textarea id="rf-note" rows="2" placeholder="备注：怎么认识的、说了什么" style="margin-top:8px">${esc(r.note || '')}</textarea>
+    <div class="row-btns"><button class="btn primary" data-rf-save="${id}">保存</button>${id === 'new' ? '' : `<button class="btn" data-rf-del="${id}">删除</button>`}${l ? `<a class="btn" href="${esc(l.href)}"${l.target} rel="noopener">打开对方主页</a>` : ''}</div>`);
 }
 // 请求都带超时：手机走 4G + Tailscale 时连接偶尔会卡住，没有超时的话页面会一直等、看起来像整个 App 卡死
 async function api(path, body) {
@@ -472,6 +513,8 @@ function renderList() {
         ${sc != null ? `<span class="chip ${scoreCls(sc)}"><span class="score">${sc}</span> · ${TRACK[j.llm_track] || ''}</span>`
           : !j.filtered && ['new', 'shortlisted'].includes(j.status) ? '<span class="chip">待打分</span>' : ''}
         ${j.quiet_days ? `<span class="chip warn">${j.quiet_days} 天无动静</span>` : ''}
+        ${j.big && ['new', 'shortlisted'].includes(j.status) && !j.ref?.referred ? '<span class="chip warn">先找内推</span>' : ''}
+        ${j.ref?.due ? '<span class="chip warn">内推该跟进</span>' : j.ref?.referred ? '<span class="chip ok">有人帮推</span>' : j.ref?.n ? `<span class="chip">已联系 ${j.ref.n} 人</span>` : ''}
         ${j.postings.some(isQuick) ? '<span class="chip ok">一键投</span>' : ''}
         ${tagChips(j.tags)}
       </div>
@@ -481,11 +524,14 @@ function renderList() {
 
 // ── 我的：投递时要填的个人信息，点一下复制 ──
 async function loadProfile() {
-  [state.profile, state.blocked] = await Promise.all([api('/api/profile'), api('/api/blocked')]);
+  [state.profile, state.blocked, state.bigco] = await Promise.all([api('/api/profile'), api('/api/blocked'), api('/api/bigco')]);
   $('viewTitle').textContent = '我的';
   renderProfile();
 }
 function renderProfile() {
+  // 「找内推」两项默认就有（空的，填了才保存）：详情里的校友 / 前同事搜索用
+  for (const label of ['学校', '以前的公司'])
+    if (!state.profile.some(i => i.group === '找内推' && i.label === label)) state.profile.push({ group: '找内推', label, value: '' });
   const groups = [...new Set(state.profile.map(i => i.group))];
   $('list').innerHTML = `<p class="d-sub" style="margin:4px 4px 12px">点一行复制；右边的笔可以改。只存在本机，不会上传。</p>` +
     groups.map(g => `<div class="sec prof"><h3>${esc(g)}</h3>${state.profile.map((it, i) => it.group !== g ? '' :
@@ -496,7 +542,10 @@ function renderProfile() {
     `<div class="sec prof"><h3>拉黑的公司</h3>${(state.blocked || []).length ? state.blocked.map(b =>
       `<div class="prow" style="cursor:default"><div class="pk">${b.at ? fmt(b.at) : ''}</div><div class="pv">${esc(b.name)}</div>
         <button class="btn" data-unblock="${esc(b.name)}">取消</button></div>`).join('')
-      : '<div class="d-sub" style="padding:8px 0">还没有。在职位详情里点「⋯」→ 拉黑这家公司。</div>'}</div>`;
+      : '<div class="d-sub" style="padding:8px 0">还没有。在职位详情里点「⋯」→ 拉黑这家公司。</div>'}</div>` +
+    `<div class="sec prof"><h3>大厂（先找内推）</h3><div class="d-sub" style="padding:4px 0 8px">内置 ${state.bigco?.seed ?? ''} 家澳洲叫得上名字的公司（Amazon、四大、银行、Kmart、Chemist Warehouse……）。在职位详情里点「⋯」可以标为大厂 / 不算大厂。</div>
+      ${(state.bigco?.added || []).map(n => `<div class="prow" style="cursor:default"><div class="pk">自己加的</div><div class="pv">${esc(n)}</div><button class="btn" data-big="0" data-company="${esc(n)}">去掉</button></div>`).join('')}
+      ${(state.bigco?.removed || []).map(n => `<div class="prow" style="cursor:default"><div class="pk">不算大厂</div><div class="pv">${esc(n)}</div><button class="btn" data-big="1" data-company="${esc(n)}">恢复</button></div>`).join('')}</div>`;
 }
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); }
@@ -588,12 +637,13 @@ function renderDetail(d, keepScroll) {
     <div class="chips" style="margin-top:8px"><span class="chip st">${STATUS[j.status]}</span>${d.postings.some(p => isQuick(p.extra || {})) ? '<span class="chip ok">一键投</span>' : ''}${tagChips(filters)}</div>
     ${fitHtml(j)}
     <div class="facts">${facts.map(([k, v]) => `<div class="fact"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>
-    <div class="links">${d.postings.map(p => { const l = extLink(applyUrl(p));
+    ${j.big ? referralHtml(j, d.postings, d.referrals) : ''}
+    <div class="links">${applyGroups(d.postings).map(ix => { const p = d.postings[ix[0]], l = extLink(applyUrl(p));
       // 按邮件建的职位：iPhone 上和「打开邮件」一样，复制搜索词后打开 Gmail App
       const m = isIOS && p.source === 'email' && d.emails.find(m => p.url.endsWith('/' + m.thread_id));
-      return `<a class="link-btn" ${m ? mailLink(m) : `href="${esc(l.href)}"${l.target}`} rel="noopener">
+      return `<a class="link-btn" data-pi="${ix.join(',')}" ${m ? mailLink(m) : `href="${esc(l.href)}"${l.target}`} rel="noopener">
       <span class="src">${p.extra?.quick_apply ? `一键投（${SRC[p.source]}）` : p.extra?.apply_url ? '去官网投递' : `在 ${SRC[p.source]} 打开`}</span><span class="sm">${esc(p.company)}${p.is_agency ? '（中介）' : ''}</span>${ICON.ext}</a>`; }).join('')}</div>
-    ${referralHtml(j, d.postings)}
+    ${j.big ? '' : referralHtml(j, d.postings, d.referrals)}
 
     ${rejects.length || j.filter_override ? `<div class="sec warn">
       <h3 style="color:inherit">${j.filter_override ? '已手动放行' : '被过滤'}</h3>
@@ -672,6 +722,7 @@ function moreSheet() {
   const cur = state.job.job.status;
   openSheet(`<h4>改状态</h4><p>当前：${STATUS[cur]}</p><div class="sheet-list">${Object.entries(STATUS).filter(([k]) => k !== 'shortlisted' || k === cur).map(([k, l]) =>
     `<button data-sheet-status="${k}" class="${k === cur ? 'on' : ''}"><span>${l}</span><span class="sm">${VIEW_OF(k) === 'active' ? '待处理' : VIEW_OF(k) === 'pipeline' ? '进行中' : '已结束'}</span></button>`).join('')}</div>
+    ${state.job.job.company ? `<div class="row-btns" style="margin-top:12px"><button class="btn" data-big="${state.job.job.big ? 0 : 1}" data-company="${esc(state.job.job.company)}">${state.job.job.big ? '不算大厂' : '标为大厂（先找内推）'}</button></div>` : ''}
     ${state.job.job.company ? `<div class="row-btns" style="margin-top:12px"><button class="btn danger" data-block="${esc(state.job.job.company)}">拉黑「${esc(state.job.job.company)}」</button></div>
     <p style="font-size:12px;margin-top:6px">这家公司以后的职位直接过滤，现有的也移到「已过滤」。可以在「我的」页取消。</p>` : ''}`);
 }
@@ -754,7 +805,7 @@ document.addEventListener('click', e => {
   copyText(a.dataset.mailQ).finally(() => { location.href = 'googlegmail://'; });
 });
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-block],[data-unblock],[data-copy],[data-pedit],[data-psave],[data-pdel],[data-view],[data-id],[data-status],[data-act],[data-dup],[data-delqa],[data-open],[data-sheet-status],[data-qa-save],[data-mail-link],[data-mail-ignore],[data-pick-job],[data-ats-toggle]');
+  const t = e.target.closest('[data-block],[data-unblock],[data-copy],[data-pedit],[data-psave],[data-pdel],[data-view],[data-id],[data-status],[data-act],[data-dup],[data-delqa],[data-open],[data-sheet-status],[data-qa-save],[data-mail-link],[data-mail-ignore],[data-pick-job],[data-ats-toggle],[data-big],[data-rf-edit],[data-rf-status],[data-rf-save],[data-rf-del]');
   if (!t) return;
   if (t.dataset.block != null || t.dataset.unblock != null) {
     const on = t.dataset.block != null, company = on ? t.dataset.block : t.dataset.unblock;
@@ -769,6 +820,32 @@ document.addEventListener('click', async e => {
     const r = await setBlock(on);
     if (on && !isDesktop()) closeDetail();
     return toast(on ? `已拉黑「${company}」，过滤了 ${r.jobs} 个职位` : `已取消拉黑「${company}」`, '撤销', () => setBlock(!on).then(() => toast('已撤销')));
+  }
+  if (t.dataset.big != null) {
+    const company = t.dataset.company, on = t.dataset.big === '1';
+    const r = await api('/api/bigco', { company, big: on });
+    closeSheet();
+    if (state.bigco) { state.bigco = r; if (state.view === 'me') renderProfile(); }
+    if (state.sel) { try { renderDetail(await api('/api/jobs/' + state.sel), true); } catch {} }
+    loadList();
+    return toast(on ? `「${company}」标为大厂：先找内推` : `「${company}」不算大厂了`);
+  }
+  if (t.dataset.rfEdit) return refSheet(t.dataset.rfEdit);
+  if (t.dataset.rfStatus) { document.querySelectorAll('#rf-status button').forEach(b => b.classList.toggle('on', b === t)); return; }
+  if (t.dataset.rfSave) {
+    const id = t.dataset.rfSave, name = $('rf-name').value.trim();
+    if (!name) return toast('写一下名字');
+    const status = document.querySelector('#rf-status button.on')?.dataset.rfStatus || 'contacted';
+    await api('/api/referrals', { id: id === 'new' ? null : Number(id), company: state.job.job.company, name, url: $('rf-url').value.trim(),
+      status, note: $('rf-note').value.trim(), contacted_at: $('rf-date').value });
+    closeSheet();
+    renderDetail(await api('/api/jobs/' + curId()), true); loadList();
+    return toast(status === 'referred' ? '记下了。投完把职位标成「已投」' : '记下了');
+  }
+  if (t.dataset.rfDel) {
+    if (!confirm('删除这条联系记录？')) return;
+    await api(`/api/referrals/${t.dataset.rfDel}/delete`, {});
+    closeSheet(); renderDetail(await api('/api/jobs/' + curId()), true); loadList(); return toast('已删除');
   }
   if (t.dataset.pedit) return profileSheet(t.dataset.pedit === 'new' ? 'new' : Number(t.dataset.pedit));
   if (t.dataset.copy) {
@@ -1000,7 +1077,7 @@ if (pushOK) navigator.serviceWorker.register('/sw.js').then(refreshPushState).ca
 
 // ── 启动 ──
 (async () => {
-  await Promise.all([loadSummary(), loadList()]);
+  await Promise.all([loadSummary(), loadList(), api('/api/profile').then(p => { state.profile = p; }).catch(() => {})]);
   const deepJob = Number(new URLSearchParams(location.search).get('job'));   // 从通知点进来：/?job=123
   if (deepJob) { history.replaceState(null, '', '/'); openJob(deepJob, { fromPush: true }); }
   else if (isDesktop() && state.jobs[0]) openJob(state.jobs[0].id);

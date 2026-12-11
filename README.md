@@ -72,6 +72,7 @@ python3 run.py --only gmail          # sync Gmail only
 | `linkedin_guest.py` | LinkedIn guest mode (automatic fallback) |
 | `ats.py` | Company career sites: public job APIs of 12 applicant tracking systems (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Breezy, BambooHR, Teamtailor, Rippling, Workday, Oracle, PageUp) plus amazon.jobs; builds the company list from apply links, by guessing board names from company names, and by hand |
 | `seek_links.mjs` | Company-site apply links for SEEK link-out jobs (opens the apply page in the logged-in profile and records the redirect) |
+| `referral.py` | Referral-first for big companies: a built-in list of well-known Australian employers (editable in the web app), and a log of the people contacted at each company with follow-up reminders |
 | `rules.py` | Normalisation, filters, dedup scoring (pure functions) |
 | `ingest.py` | Ingest, filter, dedup, merge |
 | `score.py` | Match score: agy CLI scores jobs against `~/job-match/AGENTS.md` (resume + rules, not in git) |

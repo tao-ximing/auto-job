@@ -63,6 +63,7 @@ python3 run.py --only gmail          # 只同步 Gmail
 | `linkedin_guest.py` | LinkedIn 不登录模式（自动兜底） |
 | `ats.py` | 公司官网招聘系统：12 种 ATS 的公开职位接口（Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Rippling、Workday、Oracle、PageUp），加上 amazon.jobs；公司名单从官网投递链接认、按公司名试代号、手动加 |
 | `seek_links.mjs` | SEEK 外部投递职位的官网链接（登录 profile 打开投递页，记下跳转地址） |
+| `referral.py` | 大厂先找内推：内置的澳洲知名公司名单（网页上可增删）、每家公司联系过的人和跟进提醒 |
 | `rules.py` | 规范化、过滤、去重打分（纯函数） |
 | `ingest.py` | 入库、过滤、去重、合并 |
 | `run.py` | 跑全部搜索 + 通知 |

@@ -85,19 +85,25 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
   for (const c of cases) {
     if (!c.id) { console.log(`  - ${c.name}：库里没有这种职位，跳过`); continue; }
     await page.goto(`${BASE}/?job=${c.id}`);
-    await page.waitForSelector('.link-btn', { timeout: 10000 }).catch(() => {});
+    await page.waitForSelector('.link-btn:not([data-ref])', { timeout: 10000 }).catch(() => {});
     const detail = await (await fetch(`${BASE}/api/jobs/${c.id}`)).json();
-    const btns = await page.$$eval('.link-btn', a => a.map(x => ({ href: x.getAttribute('href'), target: x.getAttribute('target'),
-                                                                   label: x.querySelector('.src')?.textContent, q: x.dataset.mailQ })));
-    const b = btns[detail.postings.findIndex(p => p.source === c.post.source && p.url === c.post.url)];
+    const btns = await page.$$eval('.link-btn[data-pi]', a => a.map(x => ({ href: x.getAttribute('href'), target: x.getAttribute('target'),
+                                                                   label: x.querySelector('.src')?.textContent, q: x.dataset.mailQ, pi: x.dataset.pi.split(',').map(Number) })));
+    const pi = detail.postings.findIndex(p => p.source === c.post.source && p.url === c.post.url);
+    const b = btns.find(x => x.pi.includes(pi));
     if (!b) { fail(`${dev} ${c.name} #${c.id}：找不到按钮`); continue; }
+    // 和别的来源投到同一页、合成一个按钮的：按钮用排在前面那个来源的地址，只比去掉 ? 后面的部分
+    const merged = b.pi[0] !== pi;
+    const bare = u => u.replace(/[?#].*$/, '').replace(/\/+$/, '');
     // 按邮件建的职位：iPhone 上复制搜索词后打开 Gmail App（googlegmail://，搜索词在 data-mail-q）
     const gmailApp = ios && c.post.source === 'email';
     const want = !ios ? c.dest : gmailApp ? 'googlegmail://' : c.platform ? c.dest : c.dest.replace(/^https:\/\//, 'googlechromes://');
     const problems = [];
     if (gmailApp && !/^from:\S+@\S+ ".+"$/.test(b.q || '')) problems.push(`搜索词应该是「from:<发件人> "<标题>"」，实际是 ${JSON.stringify(b.q)}`);
     if (!gmailApp && b.q != null) problems.push('不该带 data-mail-q');
-    if (b.href !== want) problems.push(`地址应该是 ${want}，实际是 ${b.href}`);
+    if (merged ? bare(b.href) !== bare(want) : b.href !== want) problems.push(`地址应该是 ${want}，实际是 ${b.href}`);
+    const keys = btns.filter(x => x.q == null).map(x => bare(x.href).replace(/^\w+:\/\//, '').toLowerCase());
+    if (new Set(keys).size !== keys.length) problems.push(`有两个按钮投到同一个页面：${keys.join('、')}`);
     if (b.label !== c.label) problems.push(`按钮文字应该是「${c.label}」，实际是「${b.label}」`);
     if (!ios && b.target !== '_blank') problems.push('电脑上应该在新标签页打开');
     if (c.post.source === 'seek' && /\/apply\b/.test(b.href)) problems.push('SEEK 不能链接 /apply（SEEK App 不接管投递页）');
@@ -138,11 +144,12 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
       finally { await context.close(); }
     }
   }
-  // ── 5. 找人内推：三个 LinkedIn 人员搜索链接（公司名去掉 Pty Ltd 等后缀、澳大利亚、第一个只要二度人脉）；全是中介帖时有提示 ──
+  // ── 5. 找人内推：三个 LinkedIn 人员搜索链接 + 每个学校 / 以前的公司一个（大厂排在投递按钮前面；公司名去掉 Pty Ltd 等后缀、澳大利亚、第一个只要二度人脉）；全是中介帖时有提示 ──
   {
     const pick = async pred => { for (const j of jobs.slice(0, 200)) { const d = await (await fetch(`${BASE}/api/jobs/${j.id}`)).json(); if (pred(d)) return d; } };
-    const samples = [['普通职位', await pick(d => d.job.company && d.postings.some(p => !p.is_agency))],
-                     ['中介帖', await pick(d => d.job.company && d.postings.length && d.postings.every(p => p.is_agency))]];
+    const samples = [['普通职位', await pick(d => d.job.company && !d.job.big && d.postings.some(p => !p.is_agency))],
+                     ['中介帖', await pick(d => d.job.company && d.postings.length && d.postings.every(p => p.is_agency))],
+                     ['大厂', await pick(d => d.job.big && d.postings.some(p => !p.is_agency))]];
     const NAMES = [['Accenture Australia', 'Accenture'], ['Canva Pty Ltd', 'Canva'], ['Gallagher Group', 'Gallagher'], ['NCS Group Australia', 'NCS'],
                    ['Telstra Group Limited', 'Telstra'], ['Commonwealth Bank of Australia', 'Commonwealth Bank of Australia'],
                    ['Microsoft (Australia)', 'Microsoft'], ['Australia', 'Australia'], ['Salt', 'Salt'], ['Deloitte Australia & New Zealand', 'Deloitte']];
@@ -159,7 +166,8 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
       const note = await page.evaluate(() => document.querySelector('#dBody').innerText.includes('这是中介发的帖子'));
       const company = await page.evaluate(c => companyName(c), d.job.company);
       const problems = [];
-      if (links.length !== 3) problems.push(`应该有 3 个链接，实际 ${links.length} 个`);
+      const extra = await page.evaluate(() => { const m = refProfile(); return m.schools.length + m.past.length; });   // 校友 / 前同事
+      if (links.length !== 3 + extra) problems.push(`应该有 ${3 + extra} 个链接，实际 ${links.length} 个`);
       links.forEach((l, i) => {
         const u = new URL(l.href);
         if (u.origin + u.pathname !== 'https://www.linkedin.com/search/results/people/') problems.push(`第 ${i + 1} 个不是 LinkedIn 人员搜索：${l.href}`);
@@ -168,6 +176,14 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
         if ((u.searchParams.get('network') === '["S"]') !== (i === 0)) problems.push(`只有第 1 个应该限定二度人脉（第 ${i + 1} 个不对）`);
         if (!ios && l.target !== '_blank') problems.push('电脑上应该在新标签页打开');
       });
+      // 大厂：「先找内推」在投递按钮前面；别的公司在后面
+      const order = await page.evaluate(() => {
+        const secs = [...document.querySelectorAll('#dBody .sec h3')], ref = secs.find(h => h.textContent.includes('找内推'));
+        const apply = document.querySelector('#dBody .links a.link-btn:not([data-ref])');
+        return { big: !!(ref && ref.textContent.includes('大厂')), before: !!(ref && apply && (ref.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING)) };
+      });
+      if (order.big !== !!d.job.big) problems.push(`大厂标记不对（接口 ${!!d.job.big}，页面 ${order.big}）`);
+      if (order.before !== !!d.job.big) problems.push(d.job.big ? '大厂的找内推应该在投递按钮前面' : '不是大厂，找内推应该在投递按钮后面');
       if (note !== (name === '中介帖')) problems.push(note ? '不是中介帖却显示了中介提示' : '中介帖没有提示');
       if (problems.length) fail(`${dev} 找人内推 ${name} #${d.job.id}：${problems.join('；')}`); else ok(`找人内推 ${name} #${d.job.id}（${company}）`);
     }

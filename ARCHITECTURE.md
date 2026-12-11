@@ -91,6 +91,7 @@
 | `seek_links.mjs` | 浏览器脚本 | 登录 SEEK 打开 `/job/<id>/apply`，记下跳转到的官网地址 | `run.resolve_seek_links`（子进程） |
 | `browser.mjs` | 浏览器 | 启动专用 profile 的 Chrome（Xvfb）、登录检查、`node browser.mjs login` | 上面两个 .mjs |
 | `ingest.py` | 写库 | `Ingestor.add()` 入库 + 过滤 + 去重；`merge_jobs`、`refilter`、`refilter_company`、`rebuild` | 抓取、补抓、网页 |
+| `referral.py` | 找内推 | 大厂名单（`BIG_SEED` + `kv.big_companies` 的增删，`company_key` 完整匹配）、内推联系人表 `referrals` 的读写、跟进提醒（5.8） | `web.py`（`list_jobs`、`job_detail`、`/api/bigco`、`/api/referrals*`） |
 | `rules.py` | 纯函数 + 拉黑名单文件 | 规范化、`evaluate()` 过滤、`match()` 去重打分、拉黑名单读写 | `ingest`、`web`、`gmail_sync` |
 | `score.py` | 打分 | agy 打分、`Background` 后台线程、`RANK_SQL` 排序表达式 | `run.py`、`web.py`；手动 `python3 score.py [--all\|--rescore]` |
 | `agy_api.py` | 外部接口（副本） | 把 agy 当干净的 LLM API 调用：精简 agent、system 指令、prompt 走 stdin；传了 schema 时用 agy 的 `--json-schema`，结果取 `structured_output`，没有就重答。现在是 0.2.1。**副本**，源头是 `~/agy-plugin-cc` 的 `plugins/agy/skills/agy-api/agy_api.py`，不要只在这里改 | `score.score_one`、`score.check` |
@@ -105,9 +106,9 @@
 | `static/index.html` | 前端 | 单文件 PWA（原生 JS） | 浏览器 |
 | `static/sw.js` | 前端 | service worker：**只**收推送、点通知打开页面，不缓存 | 浏览器 |
 | `docs_check.py` | 检查 | 本文档和代码逐项对比；篇幅提醒（本文档超过 1000 行、第 12 节某个子系统超过 150 行时提示拆到 `docs/<子系统>.md`，原处留一行索引；联动清单和第 9 节始终留在本文档） | 提交前钩子、手动 |
-| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）、短暂断网时等待和重试（`NetworkBlips`）、官网职位（`OfficialSites`：认链接、地点筛选、入库去重、404 自动关、断网接着拉、试代号拿不准不记、公司名对不上不算）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
+| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）、短暂断网时等待和重试（`NetworkBlips`）、官网职位（`OfficialSites`：认链接、地点筛选、入库去重、404 自动关、断网接着拉、试代号拿不准不记、公司名对不上不算）、找内推（`Referrals`：大厂名单完整匹配和增删、联系人按公司共用、跟进提醒、列表 / 详情带上）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
 | `test_rules.py` | 测试（不进 git） | 依赖个人 `filters.toml` 的测试 | `python3 -m unittest test_rules` |
-| `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况、复制 JD、找人内推链接、打开邮件、官网公司名单（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
+| `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况、复制 JD、找人内推链接（含大厂排在投递按钮前面）、打开邮件、官网公司名单（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
 | `hooks/pre-commit` | git 钩子 | 改了非 `*.md` 文件必须同时改 CHANGELOG.md；对暂存区快照跑 `docs_check.py` | `git config core.hooksPath hooks` |
 | `hooks/commit-msg` | git 钩子 | 提交标题必须是 CHANGELOG.md 里的一个 `## 标题` 行 | 同上 |
 
@@ -325,7 +326,8 @@
 | `gmail_history_id` | Gmail 增量同步游标 | `gmail_sync.sync`、`run.gmail_poll` |
 | `gmail_last_ok` | 上次同步成功的 Unix 时间；history 过期时按它回补 | `gmail_sync.sync` |
 | `push_held` | 推送时还在等打分、还没推过的职位，JSON 数组，每项是 `"id\|created_at"` | `run.take_new` |
-| `profile` | 「我的」页内容 JSON 数组 `[{group, label, value}]` | 网页 |
+| `profile` | 「我的」页内容 JSON 数组 `[{group, label, value}]`。分组「找内推」的「学校」「以前的公司」（逗号分隔）用来生成校友 / 前同事搜索链接（5.8）；网页上这两项没有时显示空的，填了才存 | 网页 |
+| `big_companies` | 大厂名单在网页上的增删 `{"add": {company_key: 展示名}, "remove": [company_key]}`；`add` 只放初始名单外的，`remove` 只放初始名单里的 | `referral.set_big` |
 | `failure_push:<单元名>` | 上次崩溃推送的 Unix 时间 | `notify_failure.py` |
 | `ats_gh_tried` | 请求过的 Greenhouse 短链接 / `gh_jid:<职位 id>`（认没认出来都算），JSON 数组；网络拿不准的不在里面 | `ats.discover_from_postings` |
 
@@ -378,6 +380,22 @@
 | `found` | 试中的 `ats:board, …`；NULL = 都没有 | 同上 |
 
 请求拿不准（断网、超时、限流、5xx）且一个都没试中的公司**不写这张表**，下次再试。
+
+### 表 `referrals`（找内推联系过的人，`referral.py`）
+
+按公司记，不挂在职位上：同一家公司的几个职位共用；合并 / 删除职位不影响。
+
+| 列 | 含义 / 取值 | 谁写 |
+|---|---|---|
+| `id` | 主键 | |
+| `company_key` | `referral.company_key(公司名)`，按它查 | `referral.save` |
+| `company` | 加的时候职位上的公司名（展示用） | 同上 |
+| `name` | 联系人名字（必填） | 同上 |
+| `url` | 对方的 LinkedIn 等，可空 | 同上 |
+| `status` | `referral.REF_STATUSES`：contacted 已联系 / replied 回复了 / referred 已帮我推 / declined 不帮忙 | 同上 |
+| `note` | 备注 | 同上 |
+| `contacted_at` | 联系日期（网页选的日期，存成当天 00:00 UTC；没填用当前时间）；改状态时不变 | 同上 |
+| `updated_at` | 最后修改时间 | 同上 |
 
 ### 4.1 `postings.extra`（JSON）各来源的键
 
@@ -515,7 +533,7 @@
 
 ### 5.6 投递按钮（网页 `applyUrl`、`extLink`、`PLATFORM_HOST`）
 
-每条帖子一个按钮。地址：`quick_apply` 为 true → 帖子的 `url`（职位页，原样使用）；否则有 `apply_url` 就用它（包括 `quick_apply` 缺失的帖子）；都没有 → 帖子的 `url`。
+每条帖子一个按钮，但几条帖子的地址去掉 `?` / `#` 后面的部分、结尾的 `/`（域名不分大小写）后相同的只给一个（`applyKey`、`applyGroups`），用排在前面那条的地址和文字；按钮的 `data-pi` 记下它代表哪几条帖子（ui_check 按它找按钮）。常见情况：LinkedIn 帖子的官网链接多带 `?source=LinkedIn`，和官网抓到的同一个职位是同一页。地址：`quick_apply` 为 true → 帖子的 `url`（职位页，原样使用）；否则有 `apply_url` 就用它（包括 `quick_apply` 缺失的帖子）；都没有 → 帖子的 `url`。
 
 iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记缺了也不会判错）：去 SEEK / LinkedIn 的用普通 `https`（装了 App 就开 App，那里是登录状态）；去其他域名（公司官网）的换成 `googlechromes://`，直接在 Chrome 打开。电脑上一律普通链接、新标签页。
 
@@ -565,6 +583,18 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 
 ---
 
+### 5.8 找内推（`referral.py`；网页 `referralHtml`、`refSheet`）
+
+大厂（澳洲叫得上名字的公司）冷投基本没回音，只有找人内推才有反应（用户多年的经验，2026-12-11）。
+
+- **大厂名单** = `referral.BIG_SEED`（约 100 家：科技、四大和咨询、银行保险养老金、零售、电信能源交通；每组第一个是展示名，后面是别的写法）+ `kv.big_companies` 的增删。按 `company_key` **完整相等**匹配：`rules.norm_company`（去掉 Pty / Ltd / Australia 等）再去掉结尾的 Group / Holdings / ANZ / of / and / New Zealand。「Kmart Australia Limited」「Kmart」→ `kmart`；「Bendigo Kangan Institute」不会因为有 Bendigo 算进来。按招聘系统（Workday 等）判断大厂试过，用户否决：大厂是「叫得上名字的公司」，和用什么系统无关。
+- 网页：`list_jobs` 每条带 `big`（是不是大厂）和 `ref`（这家公司联系人汇总 `{n, due, referred}`，没有是 null）；`job_detail` 的 `job.big` 和 `referrals`（这家公司的联系人，新的在前）。
+  - 卡片：大厂、待处理（new / shortlisted）、还没人帮推 → 「先找内推」；有人该跟进 →「内推该跟进」，有人帮推了 →「有人帮推」，否则「已联系 N 人」。
+  - 详情：大厂的找人区块标题是「大厂：先找内推」，**放在投递按钮前面**；不是大厂的放在投递按钮后面，标题「找内推」。区块里是联系人列表、「+ 记一个联系的人」、LinkedIn 人员搜索链接（第 9 节）。
+  - 「⋯」弹层里「标为大厂 / 不算大厂」（`POST /api/bigco`）；「我的」页「大厂（先找内推）」列出自己加的（可去掉）和去掉的初始名单里的（可恢复）。
+- **联系人**（`referrals` 表）：已联系（contacted）超过 `referral.FOLLOWUP_DAYS`=5 天的标「N 天没回，该跟进了」（`due`）。标「已帮我推」后提示用户投完把职位标成「已投」；不自动改职位状态。
+- **校友 / 前同事链接**：「我的」页「找内推」分组的「学校」「以前的公司」，每一项生成一个人员搜索链接（关键词 `"<公司名>" "<学校或公司>"`），排在二度人脉之后。个人资料存在 `kv.profile`，不进 git。
+
 ## 6. HTTP 接口（`web.py`）
 
 - 只监听 `127.0.0.1`；手机经 `tailscale serve` 访问。
@@ -585,8 +615,8 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | `GET /apple-touch-icon.png` | | 图标 |
 | `GET /favicon.ico` | | 图标 |
 | `GET /api/summary` | | 各状态计数（不含被过滤的）、各视图计数、每个来源最近一次 run、待确认重复数、未归类邮件数、`statuses`、`ver`（index.html 修改时间） |
-| `GET /api/jobs` | `view`（默认 active）、`q`、`source` | 列表，最多 1000 条（搜索时先截 1000 条再做整词匹配）；每条带 `rank_score`、postings（摊平的 `quick_apply`、`apply_url`）、tags、searches；英文搜索整词匹配、中文按子串，标题 / 公司命中的排前面 |
-| `GET /api/jobs/<id>` | | 详情：job、postings（含 extra、filters、searches）、dups、emails、events、qa；404 |
+| `GET /api/jobs` | `view`（默认 active）、`q`、`source` | 列表，最多 1000 条（搜索时先截 1000 条再做整词匹配）；每条带 `rank_score`、postings（摊平的 `quick_apply`、`apply_url`）、tags、searches、`big`、`ref`（5.8）；英文搜索整词匹配、中文按子串，标题 / 公司命中的排前面 |
+| `GET /api/jobs/<id>` | | 详情：job（加 `big`）、postings（含 extra、filters、searches）、dups、emails、events、qa、referrals（这家公司的内推联系人）；404 |
 | `POST /api/jobs/<id>/status` | `status`（必须在 STATUSES）、`detail`、`expect` | 改状态 + 写时间线。`expect` 和当前状态不同时 409（撤销用）。**先查后改，不是原子的**：查完到改之间邮件同步写入的话拦不住 |
 | `POST /api/jobs/<id>/note` | `detail` | 时间线加一条备注 |
 | `POST /api/jobs/<id>/notes` | `notes` | 改备注 |
@@ -598,6 +628,10 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | `POST /api/emails/<id>/ignore` | | 只改 `state='ignored'` |
 | `GET /api/blocked` | | 拉黑名单 |
 | `POST /api/blocked` | `company`、`blocked` | 拉黑 / 取消，然后 `refilter_company` |
+| `GET /api/bigco` | | 大厂名单的增删：`{added, removed, seed}`（`referral.overrides_list`） |
+| `POST /api/bigco` | `company`、`big` | 标为大厂 / 不算大厂；公司名为空 400。返回 `{ok, big, added, removed, seed}` |
+| `POST /api/referrals` | `id`（改时给）、`company`（加时必填）、`name`（必填）、`url`、`status`、`note`、`contacted_at`（YYYY-MM-DD） | 加 / 改一个内推联系人，返回这一条（带 `due`、`days`）；名字为空、状态不对 400，`id` 不存在 404 |
+| `POST /api/referrals/<id>/delete` | | 删一个联系人；不存在 404 |
 | `GET /api/ats` | | 官网公司名单（`ats.boards`）：`boards`（每家带 `label`、`url`）、`probe`（`done` 试过几家 / `total` 一共几家） |
 | `POST /api/ats/add` | `q`（招聘页链接或公司名，截 300 字） | `ats.add`：`{added, message}`。公司名会去各招聘系统试代号，要几秒；q 为空 400 |
 | `POST /api/ats/toggle` | `id`、`enabled` | 开 / 关一家；不存在 404 |
@@ -635,8 +669,9 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 |---|---|---|
 | **职位状态**（加 / 改状态、改转换规则） | `db.STATUSES` / `STATUS_LABEL` / `EMAIL_STATUSES` / `_RANK` / `next_status`；`ingest.merge_jobs` 的状态顺序；`web.VIEWS`；`gmail_sync.NOTABLE` / `TEMPLATES` / `match_job` 的 `prefer`；`llm.PROMPT`；网页 `STATUS` / `VIEW_OF` / `PRIMARY` / `MAIL_CLS` / `moreSheet`；`run.notify_mail` | `docs_check.py` 通过；`test_core` 的 `next_status` 表格测试覆盖新规则；**自动同步和网页手动关联两条路径都试**；关闭邮件：new / applied → closed，interview 不变 |
 | **邮件分类** | `gmail_sync.classify_rules` / `TEMPLATES` / `process_message`、`llm.SCHEMA` / `PROMPT` / `classify_email`、`db.EMAIL_STATUSES` | 分类结果只能是 `EMAIL_STATUSES` 之一或 NULL；Gemini 失败时用规则初步结果且游标照常推进（5.2）；`python3 gmail_sync.py --reprocess` **不会重新分类已经存进库的邮件**，也**不拿 `.gmail.lock`**（别和定时任务同时跑） |
-| **投递链接 / 一键投** | `seek.py`（`isLinkOut`）、`seek_links.mjs`、`run.resolve_seek_links`、`linkedin.mjs`、`linkedin_guest.py`、`email_lookup.py`；`web.list_jobs`（摊平）/ `web.job_detail`（嵌在 extra）、`score.QUICK_SQL`；网页 `applyUrl` / `extLink` / `PLATFORM_HOST` / `isQuick` | 5.6 那张表的**每一行**（包括缺 `quick_apply` 的老帖子）都要对：跑 `node checks/ui_check.mjs`；新抓的四种来源都要写 `quick_apply`；`apply_url` 只存官网 |
+| **投递链接 / 一键投** | `seek.py`（`isLinkOut`）、`seek_links.mjs`、`run.resolve_seek_links`、`linkedin.mjs`、`linkedin_guest.py`、`email_lookup.py`；`web.list_jobs`（摊平）/ `web.job_detail`（嵌在 extra）、`score.QUICK_SQL`；网页 `applyUrl` / `applyKey` / `applyGroups` / `extLink` / `PLATFORM_HOST` / `isQuick` | 5.6 那张表的**每一行**（包括缺 `quick_apply` 的老帖子）都要对：跑 `node checks/ui_check.mjs`；新抓的四种来源都要写 `quick_apply`；`apply_url` 只存官网 |
 | **官网招聘系统 / 名单**（加系统、改筛选、改名单逻辑） | `ats.LABEL` / `FETCH` / `DETAIL` / `parse_url` / `board_url` / `PROBE_ATS` / `JOB_COMPANY` / `resolve_greenhouse`、`ats_boards` 表、`run.run_ats` / `HOSTS["ats"]`、`web.py` 的 `/api/ats*`、网页 `SRC` / 来源下拉框 / `atsSheet` / `ATS_ORIGIN`、`checks/ui_check.mjs` 的 `SRC` 和第 7 节、`searches.example.toml` 的 `[ats]` | `test_core.OfficialSites` 通过；新系统用真实的公司试过 `python3 ats.py fetch <ats> <board>`，确认不存在的代号返回什么（404 / 200 空 / 跳转）、`try_board` 判成「确定没有」而不是「拿不准」；网页「官网公司名单」能打开；投递按钮是「去官网投递」 |
+| **大厂名单 / 找内推** | `referral.BIG_SEED` / `company_key` / `set_big` / `REF_STATUSES` / `FOLLOWUP_DAYS`、`referrals` 表、`kv.big_companies`、`web.list_jobs`（`big`、`ref`）/ `job_detail`（`job.big`、`referrals`）/ `/api/bigco` / `/api/referrals*`；网页 `referralHtml` / `refSheet` / `REF_STATUS` / `refProfile` / 卡片标签 / `moreSheet` / `renderProfile`；`checks/ui_check.mjs` 第 5 项 | `test_core.Referrals` 通过；名单加写法后确认相近的小公司不会被算进来（完整匹配）；`node checks/ui_check.mjs`（大厂样本的找人区块在投递按钮前面，普通样本在后面；链接数 = 3 + 学校数 + 以前公司数） |
 | **`postings.extra` 加新键** | 所有写 extra 的地方（`seek.py`、`linkedin.mjs`、`linkedin_guest.py`、`email_lookup.py` 三处、`ats.crawl_board`） | 老帖子不会自动有（`_add` 不更新已见帖子的 extra）：写补数据脚本，或者读的地方处理缺失；在 4.1 表里写清楚从哪天起有、补没补 |
 | **入库 / 写数据库** | `Ingestor.add`、所有长时间运行的写入方（抓取、后台打分、Gmail、网页） | 先读后写的事务必须 `BEGIN IMMEDIATE` 开头；网络请求、LLM、推送期间不能占着写锁；`test_rules.Concurrency` 两个连接并发写的测试要过 |
 | **挂在职位上的新数据**（新表 / 新列带 job_id） | `ingest.merge_jobs`（改挂 / 合并）、`ingest.rebuild` 的拒绝条件、`web.job_detail` | 合并两个职位后数据不丢；`rebuild` 在有这类数据时拒绝 |
@@ -645,7 +680,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | **打分 / 排序** | `score.TRACKS` / `SCHEMA` / `RANK_SQL` / `Background`；`db.WAITING_SQL` / `ACTIVE_SQL`；`web.list_jobs`；`run.take_new` / `notify_phone` / `HIGH_SCORE`；网页 `TRACK` / `scoreCls` / `fitHtml`；`~/job-match/AGENTS.md` | `docs_check.py` 通过；`test_core` 的后台打分测试（包括"最后一刻进来的职位"）和 `HideUnscored`（列表、数字、推送用同一个条件，不会一直藏着，也不漏推）；改了 AGENTS.md 后 `python3 score.py --rescore` |
 | **agy 调用方式** | `score.score_one` / `check`、`agy_api.py`（副本，源头 `~/agy-plugin-cc`） | 一次调用通常 1 轮（`num_turns=1`）、约 5k token；带 `--json-schema`、agent 是 `tools: [finish]`、结果取 `structured_output`；超时只调用一次，错误信息是「超时（Ns）」；system 是 AGENTS.md 全文；`test_core.ScoreOne` 通过。**改 `agy_api.py` 先改源仓库**，再整个覆盖过来，并更新源仓库 ARCHITECTURE.md 第 5 节的版本 |
 | **过滤规则** | `filters.toml` + `filters.example.toml`（`load_filters` 要求所有段都在）、`rules.evaluate`、网页 `RULE` | `docs_check.py` 通过；改完 `python3 ingest.py --refilter`。**`[gmail] extra_ignore_subject` 是 `gmail_sync` 导入时读的**，`--refilter` 管不到，下次进程启动才生效 |
-| **网页 `static/index.html`** | 全部；请求序号 `detailSeq` / `listSeq` / `pickSeq` 和 `curId()` | `node checks/ui_check.mjs`（脚本语法、页面启动无报错、投递链接、复制 JD、找人内推链接、打开邮件、官网公司名单）。新的异步请求要考虑"响应回来时用户已经换了职位 / 换了搜索词"（第 11 节列了现有的漏洞）。不用重启服务（每次请求都从磁盘读），已打开的 PWA 会因为 `ver` 变化自动重新加载 |
+| **网页 `static/index.html`** | 全部；请求序号 `detailSeq` / `listSeq` / `pickSeq` 和 `curId()` | `node checks/ui_check.mjs`（脚本语法、页面启动无报错、投递链接、复制 JD、找人内推链接和位置、打开邮件、官网公司名单）。新的异步请求要考虑"响应回来时用户已经换了职位 / 换了搜索词"（第 11 节列了现有的漏洞）。不用重启服务（每次请求都从磁盘读），已打开的 PWA 会因为 `ver` 变化自动重新加载 |
 | **`web.py`** | | `systemctl --user restart auto-job-web.service` |
 | **网页自动刷新 / 版本检查** | `web.summary` 的 `ver`、网页 `loadSummary`（有输入框焦点、开着弹层时不重新加载）、`static/sw.js`（不缓存） | 已经开着的页面在页面文件修改后下一次刷新数据时重新加载，且只加载一次。`ver` 是整秒的修改时间，同一秒内的两次修改只算一次 |
 | **底部弹层 / 列表手势** | 网页 `openSheet` / `closeSheet` / `sheetState`、`#sheetWrap`、`touching` / `renderPending` | 关闭时 `#sheetWrap` 必须 `display:none`；手指按着时不重画列表 |
@@ -696,7 +731,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - 待处理视图里手指按着时不重画列表（重画会让 `touchend` 发到脱离页面的节点上，卡片卡在半路）。
 - 打开详情、加载列表用请求序号（`detailSeq` / `listSeq`），只用最后一次请求的响应；详情里的操作一律作用到屏幕上显示的那个职位（`curId()`）。`pickSeq` 只区分不同的"选职位"弹层，同一弹层里连续搜索没有保护；`refreshAll`、`setStatus`、`saveNotes` 的响应也不检查用户是否已经换了职位（第 11 节）。
 - 详情里「职位描述」标题旁和每个其他来源的 JD 折叠标题里有「复制」（`data-act="jd-copy"`）：复制的是 `state.job.postings[i].description` 原文，不是页面上折叠后的文字；没有 JD 的来源不显示按钮。`<summary>` 里的按钮要 `preventDefault`，否则点复制会顺便展开 / 收起。复制走 `copyText`（剪贴板 API，失败时退回 `execCommand('copy')`）。
-- 详情里「找人内推」（`referralHtml`）只**生成** LinkedIn 人员搜索链接（`/search/results/people/`），程序不去 LinkedIn 搜人：自动搜人最容易被限制 / 封号，免费账号还有每月搜索次数上限（2026-12-04 用户选的）。三个链接：二度人脉（`network=["S"]`）、工程师（`(engineer OR developer)`）、招聘 / HR（`(recruiter OR "talent acquisition")`），都是关键词 `"<公司名>"` + 澳大利亚（`geoUrn=["101452733"]`，`AU_GEO`）。公司名先用 `companyName` 去掉末尾的法律后缀和 Australia / ANZ / Group（`… of Australia` 不去）：整个词组「Accenture Australia」加引号会漏掉只写「Accenture」的人。关键词匹配资料里任何地方，所以也会搜到以前在这家公司的人。所有来源都是中介帖时加一行提示（搜到的是中介的人）。链接走 `extLink`，linkedin.com 在 iPhone 上不转 Chrome。
+- 详情里「找内推」（`referralHtml`，5.8）只**生成** LinkedIn 人员搜索链接（`/search/results/people/`），程序不去 LinkedIn 搜人：自动搜人最容易被限制 / 封号，免费账号还有每月搜索次数上限（2026-12-04 用户选的）。固定三个链接加每个学校 / 以前的公司一个：二度人脉（`network=["S"]`）、校友 / 前同事（`"<学校或公司>"`）、工程师（`(engineer OR developer)`）、招聘 / HR（`(recruiter OR "talent acquisition")`），都是关键词 `"<公司名>"` + 澳大利亚（`geoUrn=["101452733"]`，`AU_GEO`）。公司名先用 `companyName` 去掉末尾的法律后缀和 Australia / ANZ / Group（`… of Australia` 不去）：整个词组「Accenture Australia」加引号会漏掉只写「Accenture」的人。关键词匹配资料里任何地方，所以也会搜到以前在这家公司的人。所有来源都是中介帖时加一行提示（搜到的是中介的人）。链接走 `extLink`，linkedin.com 在 iPhone 上不转 Chrome。
 - 「打开邮件」（详情的「相关邮件」、未归类邮件的「打开邮件」、`source=email` 的「在 Gmail 打开」，都走 `mailLink`）：电脑上开网页版那一封（`gmailUrl`，新标签页）。iPhone 上**没有能直接打开某一封邮件的链接**：Gmail App 不接管 `mail.google.com`，`googlegmail:///cv=<会话id>` 2026 年别人真机实测已失效，能用的只有 `googlegmail://`（打开收件箱）。所以 iPhone 上点了先把 `from:<发件人> "<标题>"`（`mailSearch`，标题里的引号换成空格）复制到剪贴板，再跳 `googlegmail://`，用户在 Gmail 搜索框粘贴（2026-12-11 用户选的）。写剪贴板要在点击里同步开始（iOS 要求用户手势），所以这是单独一个同步的 click 监听，不放进那个 async 的总处理里。
 - 所有请求有超时（查看 15 秒、修改 20 秒；只管到收到响应头为止，读响应体时已经不计时）；点开职位时详情立刻打开、显示加载中。
 - 投递链接按去向决定怎么打开（5.6）；SEEK 一键投不能链接 `/apply`。
@@ -718,7 +753,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 | 文档和代码对得上 | `python3 docs_check.py` |
 | 核心测试（不依赖个人规则） | `python3 -m unittest test_core` |
 | 全部测试（依赖本机 `filters.toml`） | `python3 -m unittest test_rules` |
-| 网页脚本语法 + 页面启动 + 投递链接 + 复制 JD + 找人内推链接 + 打开邮件 + 官网公司名单 | 服务在跑时 `node checks/ui_check.mjs [http://127.0.0.1:8765]` |
+| 网页脚本语法 + 页面启动 + 投递链接 + 复制 JD + 找人内推链接和位置 + 打开邮件 + 官网公司名单 | 服务在跑时 `node checks/ui_check.mjs [http://127.0.0.1:8765]` |
 | 拉一家官网职位看筛得对不对（不写库） | `python3 ats.py fetch <ats> <board>` |
 | 用测试库看网页 | 复制一份库：`sqlite3 jobs.db ".backup /tmp/x.db"`，然后 `AUTO_JOB_DB=/tmp/x.db AUTO_JOB_BLOCKED=/tmp/b.json python3 web.py 8799`（注意 3.4 节：推送、Gmail 仍是真的） |
 | 无界面浏览器里测手势 | 用 CDP `Input.dispatchTouchEvent` 逐步发 touchStart/Move/End；`Input.synthesizeScrollGesture` 在无界面 Chrome 里不触发滚动 |
@@ -741,6 +776,7 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 - 专用浏览器 profile 没有跨进程锁。
 - 测试环境变量只隔离了数据库和拉黑名单（3.4 节）。
 - 取邮件全文时遇到 404 会让整次同步失败（只有取元数据的 404 被跳过）。
+- 大厂名单是手写的（`referral.BIG_SEED`），漏的靠网页上「标为大厂」；LinkedIn 上公司名写法很怪的（比如只写子品牌）对不上。内推联系人按公司名对：同一家公司在不同来源写法差太多（`company_key` 不同）时看不到彼此的联系人。
 - 按职位名只保留工程类岗位、职位下架后自动标记：还没做（官网职位也一样，下架了不会标记）。
 - 官网职位：Workday、Oracle、PageUp 只能从帖子的官网链接或手动贴链接加入名单（地址猜不出）；接口不给公司名的系统（Ashby 等）手动贴链接加的公司名是代号；一个招聘页挂好几个品牌的（Block 的 Greenhouse 上有 Afterpay、Square、Cash App，接口公司名都是 Block），名单上只能填一个公司名（2026-12-11 填的 Afterpay），别的品牌的职位和 LinkedIn 上同一个职位对不上、不会合并；按公司名试过一次没试中的公司以后不再试（公司后来换了招聘系统会漏）。接口不给公司名的系统（Ashby、BambooHR，Breezy 只回代号）试代号时只能靠「有澳洲职位」判断，同名的别家公司碰巧也有澳洲职位就会混进来（2026-12-11：BambooHR 的 `seek` 是美国犹他州的 Seek，有一个墨尔本职位，已手动关掉），发现了在网页名单上关掉。
 

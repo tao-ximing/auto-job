@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from db import ACTIVE_SQL, STATUSES, connect, now
 from ingest import merge_jobs, refilter_company
 from score import RANK_SQL
-import ats, push, gmail_sync, rules
+import ats, push, gmail_sync, referral, rules
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIEWS = {
@@ -104,9 +104,11 @@ def list_jobs(c, view, q, source):
     for h in c.execute(f"SELECT DISTINCT p.job_id, h.search FROM search_hits h JOIN postings p ON p.id=h.posting_id WHERE p.job_id IN ({ph})", ids):
         hits.setdefault(h["job_id"], []).append(h["search"])
     out = []
+    big, refs = referral.big_table(c), referral.summary(c)
     for r in rows:
         d = dict(r)
-        d.update(postings=posts.get(r["id"], []), tags=tags.get(r["id"], []), searches=sorted(hits.get(r["id"], [])))
+        d.update(postings=posts.get(r["id"], []), tags=tags.get(r["id"], []), searches=sorted(hits.get(r["id"], [])),
+                 big=referral.is_big(big, r["company"]), ref=refs.get(referral.company_key(r["company"])))
         if r["id"] in match:
             d["match"] = match[r["id"]]
         if r["status"] in ("applied", "assessment", "interview"):
@@ -131,7 +133,8 @@ def job_detail(c, jid):
         WHERE (d.job_a=? OR d.job_b=?) AND d.status='pending'""", (jid, jid, jid))]
     emails = [dict(r) for r in c.execute(
         "SELECT id, thread_id, received_at, from_name, from_addr, subject, snippet, status FROM emails WHERE job_id=? ORDER BY received_at DESC", (jid,))]
-    return {"job": dict(j), "postings": postings, "dups": dups, "emails": emails,
+    return {"job": dict(j) | {"big": referral.is_big(referral.big_table(c), j["company"])}, "postings": postings, "dups": dups, "emails": emails,
+            "referrals": referral.list_for(c, j["company"]) if j["company"] else [],
             "events": [dict(r) for r in c.execute("SELECT * FROM events WHERE job_id=? ORDER BY at DESC, id DESC", (jid,))],
             "qa": [dict(r) for r in c.execute("SELECT * FROM application_qa WHERE job_id=? ORDER BY id", (jid,))]}
 
@@ -264,6 +267,23 @@ class H(BaseHTTPRequestHandler):
                 rules.set_blocked(name, bool(b.get("blocked", True)), now())
                 n = refilter_company(c, name)
                 return self.send(200, {"ok": True, "jobs": n, "list": rules.blocked_list()})
+            if method == "GET" and path == "/api/bigco":   # 大厂名单里自己加的 / 去掉的（referral.py）
+                return self.send(200, referral.overrides_list(c))
+            if method == "POST" and path == "/api/bigco":   # 标为大厂 / 不算大厂
+                b = self.body()
+                name = str(b.get("company") or "").strip()[:200]
+                if not referral.company_key(name):
+                    return self.send(400, {"error": "company required"})
+                referral.set_big(c, name, bool(b.get("big", True)))
+                return self.send(200, {"ok": True, "big": referral.is_big(referral.big_table(c), name), **referral.overrides_list(c)})
+            if method == "POST" and path == "/api/referrals":   # 加 / 改一个内推联系人
+                try:
+                    r = referral.save(c, self.body())
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+                return self.send(200 if r else 404, r)
+            if method == "POST" and (m := re.fullmatch(r"/api/referrals/(\d+)/delete", path)):
+                return self.send(200 if referral.delete(c, int(m.group(1))) else 404, {"ok": True})
             if method == "GET" and path == "/api/ats":   # 官网公司名单（ats.py）
                 return self.send(200, ats.boards(c))
             if method == "POST" and path == "/api/ats/add":   # 加一家：招聘页链接或公司名（公司名会去各招聘系统试代号，要几秒）
