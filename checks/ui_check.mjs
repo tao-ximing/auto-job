@@ -92,18 +92,20 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
     const pi = detail.postings.findIndex(p => p.source === c.post.source && p.url === c.post.url);
     const b = btns.find(x => x.pi.includes(pi));
     if (!b) { fail(`${dev} ${c.name} #${c.id}：找不到按钮`); continue; }
-    // 和别的来源投到同一页、合成一个按钮的：按钮用排在前面那个来源的地址，只比去掉 ? 后面的部分
+    // 和别的来源合成一个「去官网投递」的：按钮用的是别的来源的官网地址，只查它也去官网（iPhone 上走 Chrome）
     const merged = b.pi[0] !== pi;
-    const bare = u => u.replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const isPlat = u => /^https:\/\/([^/]*\.)?(seek\.com|seek\.com\.au|linkedin\.com)\//i.test(u);
+    const official = u => !isPlat(u) && !/^(googlegmail:|https:\/\/mail\.google\.com)/.test(u);
     // 按邮件建的职位：iPhone 上复制搜索词后打开 Gmail App（googlegmail://，搜索词在 data-mail-q）
     const gmailApp = ios && c.post.source === 'email';
     const want = !ios ? c.dest : gmailApp ? 'googlegmail://' : c.platform ? c.dest : c.dest.replace(/^https:\/\//, 'googlechromes://');
     const problems = [];
     if (gmailApp && !/^from:\S+@\S+ ".+"$/.test(b.q || '')) problems.push(`搜索词应该是「from:<发件人> "<标题>"」，实际是 ${JSON.stringify(b.q)}`);
     if (!gmailApp && b.q != null) problems.push('不该带 data-mail-q');
-    if (merged ? bare(b.href) !== bare(want) : b.href !== want) problems.push(`地址应该是 ${want}，实际是 ${b.href}`);
-    const keys = btns.filter(x => x.q == null).map(x => bare(x.href).replace(/^\w+:\/\//, '').toLowerCase());
-    if (new Set(keys).size !== keys.length) problems.push(`有两个按钮投到同一个页面：${keys.join('、')}`);
+    if (merged ? !(official(want) && official(b.href) && b.href.startsWith(ios ? 'googlechromes://' : 'https://')) : b.href !== want)
+      problems.push(`地址应该是 ${want}${merged ? '（或别的来源的官网地址）' : ''}，实际是 ${b.href}`);
+    const offs = btns.filter(x => official(x.href) && x.q == null);
+    if (offs.length > 1) problems.push(`有 ${offs.length} 个去官网的按钮（应该只有一个）：${offs.map(x => x.href).join('、')}`);
     if (b.label !== c.label) problems.push(`按钮文字应该是「${c.label}」，实际是「${b.label}」`);
     if (!ios && b.target !== '_blank') problems.push('电脑上应该在新标签页打开');
     if (c.post.source === 'seek' && /\/apply\b/.test(b.href)) problems.push('SEEK 不能链接 /apply（SEEK App 不接管投递页）');

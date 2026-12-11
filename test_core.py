@@ -533,7 +533,7 @@ class OfficialSites(unittest.TestCase):
         self.ats, self.run, self.mock = ats, run, mock
         self.c = connect(os.path.join(_TMP, f"ats_{self._testMethodName}.db"))
         self.ing = Ingestor(self.c)
-        self.cfg = ats.config({})
+        self.cfg = ats.config({}) | {"max_age_days": 0}   # 下面的假职位日期是写死的；只看发布时间的测试单独开
         run._net_gave_up = False
         self.addCleanup(setattr, run, "_net_gave_up", False)
 
@@ -614,6 +614,41 @@ class OfficialSites(unittest.TestCase):
             with self.mock.patch.dict(self.ats.DETAIL, {"smartrecruiters": lambda j, b: None}):
                 self.assertEqual(self.ats.crawl(self.c, self.ing, self.cfg)[:2], (5, 5))
 
+    def test_only_recent_jobs(self):
+        # 只要一周内发布的：列表上看得出老的不拉详情；详情里才有日期的拉了再判断；老的记下来，下一轮不再拉详情
+        from datetime import datetime, timedelta, timezone
+        ago = lambda d: (datetime.now(timezone.utc) - timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cfg = self.ats.config({})
+        self.assertEqual(cfg["max_age_days"], 7)
+        self.assertTrue(self.ats.too_old({"posted_at": ago(10)}, cfg))
+        self.assertFalse(self.ats.too_old({"posted_at": ago(3)}, cfg))
+        self.assertFalse(self.ats.too_old({}, cfg))                                        # 没日期：判断不了，不算老
+        self.assertFalse(self.ats.too_old({"posted_at": ago(11), "_age_days": 0}, cfg))   # Workday 重新挂出来：有一个日期新就算新
+        self.assertTrue(self.ats.too_old({"_age_days": 31}, cfg))
+        self.assertEqual([self.ats._workday_age(x) for x in ["Posted Today", "Posted Yesterday", "Posted 3 Days Ago", "Posted 30+ Days Ago", ""]],
+                         [0, 1, 3, 31, None])
+        self.board("bamboohr", "acme")
+        job = lambda i, d: {"id": str(i), "title": "AI Engineer", "location": "Melbourne, VIC", "url": f"u{i}", "description": "x " * 50, "posted_at": d}
+        listing = [job(1, ago(2)), job(2, ago(20)), job(3, None), job(4, None)]   # 3、4 的日期要拉详情才有
+        detail_dates = {"3": ago(1), "4": ago(40)}
+        calls = []
+        def detail(j, b):
+            calls.append(j["id"])
+            if j["id"] in detail_dates:
+                j["posted_at"] = detail_dates[j["id"]]
+        with self.mock.patch.dict(self.ats.FETCH, {"bamboohr": lambda board: iter([dict(j) for j in listing])}), \
+             self.mock.patch.dict(self.ats.DETAIL, {"bamboohr": detail}), self.mock.patch.object(self.ats.time, "sleep"):
+            self.assertEqual(self.ats.crawl(self.c, self.ing, cfg)[:2], (2, 2))
+            self.assertEqual(calls, ["1", "3", "4"])   # 2 在列表上就看得出老，不拉详情
+            self.assertEqual(sorted(json.loads(self.c.execute("SELECT value FROM kv WHERE key='ats_old'").fetchone()[0])),
+                             ["bamboohr:acme:2", "bamboohr:acme:4"])
+            calls.clear()
+            self.ats.crawl(self.c, self.ing, cfg)
+            self.assertEqual(calls, [])   # 入过库的和记下的老职位都不再拉详情
+            listing.pop(1)                 # 2 下架了：从记录里去掉
+            self.ats.crawl(self.c, self.ing, cfg)
+            self.assertEqual(json.loads(self.c.execute("SELECT value FROM kv WHERE key='ats_old'").fetchone()[0]), ["bamboohr:acme:4"])
+
     def test_crawl_keeps_boards_switched_off_meanwhile(self):
         # 拉的过程中用户在网页上关掉了一家：拉完不能把它又打开
         b = self.board()
@@ -691,7 +726,7 @@ class OfficialSites(unittest.TestCase):
              self.mock.patch.object(self.ats, "discover_from_postings", return_value=0), \
              self.mock.patch.object(self.ats, "probe_companies", return_value=(0, 0)), \
              self.mock.patch.object(self.ats.time, "sleep"):
-            seen, new = r.run_ats(self.c, self.ing, {})
+            seen, new = r.run_ats(self.c, self.ing, {"ats": {"max_age_days": 0}})
         self.assertEqual(calls, ["first", "second", "second"])       # first 不重拉，second 断网后重拉
         self.assertEqual(new, 2)
         self.assertIsNone(self.c.execute("SELECT error FROM runs WHERE source='ats'").fetchone()[0])

@@ -263,13 +263,16 @@ const isQuick = p => !!p.quick_apply;
 // 投递链接：一键投的打开 SEEK / LinkedIn 职位页（会交给 App；SEEK App 不接 /apply 投递页）；
 // 外部投递的有官网链接（apply_url）就直接打开官网，没有就打开职位页
 const applyUrl = p => ((p.extra || p).quick_apply ? null : (p.extra || p).apply_url) || p.url;
-// 同一个职位的几个来源投到同一个页面时只给一个按钮（LinkedIn 的官网链接常多带 ?source=LinkedIn，和官网抓到的是同一页）：
-// 比较时去掉 ? 和 # 后面的部分、结尾的 /，域名不分大小写。留排在前面的那个；data-pi 记下这个按钮代表哪几个来源（ui_check 用）
-const applyKey = u => { try { const x = new URL(u); return x.host.toLowerCase() + x.pathname.replace(/\/+$/, ''); } catch { return u; } };
+// 一个职位只给一个「去官网投递」：几个来源已经认成同一个职位，去官网的链接都是投这一个职位，只是地址写法不同
+// （LinkedIn 多带 ?source=LinkedIn；PageUp 在 SEEK 和 LinkedIn 上是两种路径；公司自己的域名 / 中介跳转 / 招聘系统域名）。
+// 有官网抓到的（source=ats，招聘系统原始地址）用它的，没有就用排在前面的。SEEK / LinkedIn 自己的页面按域名 + 路径比，邮件各给各的。
+// data-pi 记下这个按钮代表哪几条帖子，第一个是用了谁的地址（ui_check 用）
+const applyKey = (p, u) => { if (p.source === 'email') return u;
+  try { const x = new URL(u); return PLATFORM_HOST.test(x.hostname) ? x.host.toLowerCase() + x.pathname.replace(/\/+$/, '') : 'official'; } catch { return u; } };
 function applyGroups(postings) {
   const by = new Map();
-  postings.forEach((p, i) => { const k = applyKey(applyUrl(p)); by.has(k) ? by.get(k).push(i) : by.set(k, [i]); });
-  return [...by.values()];
+  postings.forEach((p, i) => { const k = applyKey(p, applyUrl(p)); by.has(k) ? by.get(k).push(i) : by.set(k, [i]); });
+  return [...by.values()].map(ix => { const a = ix.find(i => postings[i].source === 'ats'); return a == null ? ix : [a, ...ix.filter(i => i !== a)]; });
 }
 const SRC = { seek: 'SEEK', linkedin: 'LinkedIn', ats: '官网', email: 'Gmail' };   // email：搜不到职位帖子，按邮件建的职位；ats：公司官网招聘系统（ats.py）
 // 邮件标签：邮件说明的职位状态，和职位状态用同一套名字（STATUS）；没认出来的显示"邮件"

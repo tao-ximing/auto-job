@@ -25,3 +25,4 @@ extra_params = { f_SAL = "f_SA_id_225001:272001" }
 # [ats]
 # title_patterns = ["engineer", "developer", "\\bai\\b", "machine learning"]
 # local_patterns = ["sydney", "\\bnsw\\b"]
+# max_age_days = 7   # 只要发布 N 天以内的职位，0 = 不限

@@ -51,7 +51,7 @@
 1. 启动后台打分线程 `score.Background().start()`（agy 不可用就跳过，不算出错）。
 2. `run_seek`：SEEK 接口，每条帖子入库后立刻 `commit`。
 3. LinkedIn：`linkedin_due` 判断距上次是否满 `--linkedin-min-interval` 分钟；`run_linkedin` 跑 `linkedin.mjs`（登录模式），退出码 3 且网络是通的时改跑 `run_linkedin_guest`（不登录模式）。
-4. 公司官网职位：`ats_due` 判断距上次是否满 `--ats-min-interval` 分钟（默认 `run.ATS_MIN_INTERVAL`=170，也就是约 3 小时一次；定时器单元不用改）；`run_ats`：`ats.discover_from_postings`（官网链接 → 名单）→ `ats.probe_companies`（按公司名试代号，每轮最多 40 家）→ `ats.crawl`（名单上启用的公司全拉一遍）。不开浏览器，见 5.7。
+4. 公司官网职位：`ats_due` 判断距上次是否满 `--ats-min-interval` 分钟（默认 `run.ATS_MIN_INTERVAL`=170，也就是约 3 小时一次；定时器单元不用改）；`run_ats`：`ats.discover_from_postings`（官网链接 → 名单）→ `ats.probe_companies`（按公司名试代号，每轮最多 `ats.PROBE_PER_RUN`=150 家）→ `ats.crawl`（名单上启用的公司全拉一遍）。不开浏览器，见 5.7。
 5. `resolve_seek_links`：给 SEEK 外部投递职位补官网链接（开浏览器）。
 6. `bg.finish()`：停止找新职位，**最后再查一遍**，等已提交的打分全部做完。
 7. `run_gmail`：拿 `.gmail.lock` 文件锁 → `gmail_sync.sync` → `email_lookup.run`。
@@ -329,6 +329,7 @@
 | `profile` | 「我的」页内容 JSON 数组 `[{group, label, value}]`。分组「找内推」的「学校」「以前的公司」（逗号分隔）用来生成校友 / 前同事搜索链接（5.8）；网页上这两项没有时显示空的，填了才存 | 网页 |
 | `big_companies` | 大厂名单在网页上的增删 `{"add": {company_key: 展示名}, "remove": [company_key]}`；`add` 只放初始名单外的，`remove` 只放初始名单里的 | `referral.set_big` |
 | `failure_push:<单元名>` | 上次崩溃推送的 Unix 时间 | `notify_failure.py` |
+| `ats_old` | 官网上太老（`max_age_days`）、没入库的职位 `source_id`，JSON 数组；只有 `ats.crawl` 写（读和写之间有网络请求，不占写锁） | `ats.crawl` |
 | `ats_gh_tried` | 请求过的 Greenhouse 短链接 / `gh_jid:<职位 id>`（认没认出来都算），JSON 数组；网络拿不准的不在里面 | `ats.discover_from_postings` |
 
 ### 表 `llm_usage`（Gemini 邮件分类用量，按月）
@@ -533,7 +534,7 @@
 
 ### 5.6 投递按钮（网页 `applyUrl`、`extLink`、`PLATFORM_HOST`）
 
-每条帖子一个按钮，但几条帖子的地址去掉 `?` / `#` 后面的部分、结尾的 `/`（域名不分大小写）后相同的只给一个（`applyKey`、`applyGroups`），用排在前面那条的地址和文字；按钮的 `data-pi` 记下它代表哪几条帖子（ui_check 按它找按钮）。常见情况：LinkedIn 帖子的官网链接多带 `?source=LinkedIn`，和官网抓到的同一个职位是同一页。地址：`quick_apply` 为 true → 帖子的 `url`（职位页，原样使用）；否则有 `apply_url` 就用它（包括 `quick_apply` 缺失的帖子）；都没有 → 帖子的 `url`。
+每条帖子一个按钮，但**去官网的（地址不在 SEEK / LinkedIn）一个职位只给一个**（`applyKey`、`applyGroups`）：几条帖子已经认成同一个职位，去官网的链接都是投这个职位，只是写法不同（LinkedIn 多带 `?source=LinkedIn`；PageUp 在 SEEK 和 LinkedIn 上是两种路径；公司自己的域名 / 中介跳转 / 招聘系统域名）。有 `source=ats` 的用它的地址（招聘系统原始地址），没有就用排在前面的。去 SEEK / LinkedIn 的按域名 + 路径（去掉 `?` 后面和结尾的 `/`）相同才合；`source=email` 不合。按钮的 `data-pi` 记下它代表哪几条帖子，第一个是用了谁的地址（ui_check 按它找按钮）。地址：`quick_apply` 为 true → 帖子的 `url`（职位页，原样使用）；否则有 `apply_url` 就用它（包括 `quick_apply` 缺失的帖子）；都没有 → 帖子的 `url`。
 
 iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记缺了也不会判错）：去 SEEK / LinkedIn 的用普通 `https`（装了 App 就开 App，那里是登录状态）；去其他域名（公司官网）的换成 `googlechromes://`，直接在 Chrome 打开。电脑上一律普通链接、新标签页。
 
@@ -575,9 +576,11 @@ iPhone 上**按地址去哪决定怎么打开**（不看 `quick_apply`，标记�
 
 不支持的和原因见 CHANGELOG 顶部的表。
 
-**公司名单**（`ats_boards`）四个来源：每轮先从 SEEK / LinkedIn 帖子的 `apply_url` 认出招聘系统和代号（`discover_from_postings`）。Greenhouse 的短链接（`grnh.se`）和挂在公司自己域名下、带 `gh_jid` 的链接要发请求才认得出（`resolve_greenhouse`：短链接跟跳转；有 `gh_jid` 的请求 `boards.greenhouse.io/embed/job_app?token=<职位 id>`，它会跳到带 `for=<代号>` 的地址，职位下架了多半也会），认过的记在 `kv.ats_gh_tried`、不再请求，网络拿不准的不记；再拿库里没被过滤、不是中介的公司名（职位多的先）转成代号（`slugs`：「Heidi Health Pty Ltd」→ `heidihealth`、`heidi-health`）去 `PROBE_ATS` 挨个试（`probe_companies`，每轮最多 `PROBE_PER_RUN`=40 家，8 个线程）；搜索引擎找到的用 `python3 ats.py add <链接> search` 加；网页菜单「官网公司名单」里贴链接或公司名加（`POST /api/ats/add`）。试代号时：有职位才算；接口给了公司名的（Greenhouse、SmartRecruiters 等）要和我们的公司名规范化后**完全相等**（`_name_ok`）；接口不给公司名的（Ashby、BambooHR；Breezy 回的名字和代号一样时也当没给）至少要有一个澳洲职位（`_in_au`、`AU_PLACES`，不用 WA / SA / ACT 这些美国地址里也有的缩写）。
+**公司名单**（`ats_boards`）四个来源：每轮先从 SEEK / LinkedIn 帖子的 `apply_url` 认出招聘系统和代号（`discover_from_postings`）。Greenhouse 的短链接（`grnh.se`）和挂在公司自己域名下、带 `gh_jid` 的链接要发请求才认得出（`resolve_greenhouse`：短链接跟跳转；有 `gh_jid` 的请求 `boards.greenhouse.io/embed/job_app?token=<职位 id>`，它会跳到带 `for=<代号>` 的地址，职位下架了多半也会），认过的记在 `kv.ats_gh_tried`、不再请求，网络拿不准的不记；再拿库里没被过滤、不是中介的公司名（职位多的先）转成代号（`slugs`：「Heidi Health Pty Ltd」→ `heidihealth`、`heidi-health`）去 `PROBE_ATS` 挨个试（`probe_companies`，每轮最多 `PROBE_PER_RUN`=150 家，8 个线程；一家约 1.3 秒，2026-12-11 实测）；搜索引擎找到的用 `python3 ats.py add <链接> search` 加；网页菜单「官网公司名单」里贴链接或公司名加（`POST /api/ats/add`）。试代号时：有职位才算；接口给了公司名的（Greenhouse、SmartRecruiters 等）要和我们的公司名规范化后**完全相等**（`_name_ok`）；接口不给公司名的（Ashby、BambooHR；Breezy 回的名字和代号一样时也当没给）至少要有一个澳洲职位（`_in_au`、`AU_PLACES`，不用 WA / SA / ACT 这些美国地址里也有的缩写）。
 
 **筛选**（`ats.config`：`ats.DEFAULTS`，`searches.toml` 的 `[ats]` 里写了同名键就覆盖）：职位名要命中 `title_patterns`（engineer / developer / AI / ML / data scien / architect / devops 等）；地点（`want_location`，地点和职位名括号里的地区一起看）：墨尔本 / VIC 要；远程且在澳洲（或限 ANZ / APAC）要；只写 Australia 或没写澳洲其他城市的要；澳洲其他城市的非远程、海外的不要；不知道的等拉了详情再判断，还不知道就不要。Workday 列表先按「Australia」这一项筛（有国家项就用国家项，只有城市级地点项的选所有写了 Australia / Melbourne / VIC 的，`_workday_au_facet`），否则会给全世界的职位拉详情。
+
+**只要一周内发布的**（`max_age_days`，默认 7，0 = 不限；`too_old`）：新职位的日期只要有一个在期限内就要，Workday 用列表上的「Posted N Days Ago」（`_workday_age`，重新挂出来会刷新）和详情的 `startDate`，其他用发布时间；没有日期的要（判断不了）。列表上就看得出老的不拉详情；BambooHR、Rippling 的日期要拉了详情才有。老的不入库，id 记在 `kv.ats_old`，下一轮直接跳过、不再拉详情；这一轮拉完的公司只留还看得到的，下架的自然去掉。已经入库的职位不受影响（2026-12-11 之前第一次抓带进来的老帖子还在）。
 
 **限流**：`ats.http` 遇到 429 等 5 秒、20 秒各重试一次（`RETRY_WAITS`）；试代号和网页上手动加（`try_board`）不等，直接当"拿不准"。拉详情之间停 0.3 秒，Workday 停 1 秒。重试后拉详情还是 429：**同一个招聘系统**剩下的新职位（这家和后面的公司）这一轮都不再拉详情、**不入库**（`crawl` 传给 `crawl_board` 的 `throttled` 集合），下一轮再拉；已见的照常更新 `last_seen`。Workday 的限流按 IP、跨公司（2026-12-11 实测：同一个请求带不带 origin / referer 头都是时好时坏）。
 

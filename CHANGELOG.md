@@ -17,8 +17,30 @@
 
 ---
 
-## Treat well-known companies as referral-first, and show one apply button when several sources lead to the same page
+## Only take career-site jobs posted in the last week, and show one company-site apply button per job
 2026-12-11 · 
+- 起因：
+  - 用户让统计这一轮待处理的 123 个职位：及格（≥60）只有 8 个，110 个低于 45；115 个只来自官网，其中 88 个发布超过一周，都是第一次抓一家公司时带进来的积压职位（12-11 入库的 103 条官网帖子里 92 条超过一周）。按公司名试代号还剩 364 家没试，按每轮 40 家还会持续进来两天左右。用户选只抓一周内发布的。
+  - 用户问为什么每轮只试 40 家：当时定得保守；实测一家约 1.3 秒，40 家约 1 分钟。
+  - 用户截图问 City of Casey 的职位为什么还是两个「去官网投递」（见下）。
+- 改了什么：
+  - 官网职位只要发布 7 天以内的（`searches.toml` 的 `[ats] max_age_days` 可改，0 = 不限）。日期只要有一个在期限内就算新（Workday 重新挂出来的职位，列表上是「Posted Today」，详情的 startDate 是 11 天前）；没有日期的照收。列表上看得出老的不拉详情；老职位的 id 记下来，以后不再拉详情。已经入库的老职位不动。
+  - 按公司名试代号每轮 40 家 → 150 家（约 3 分钟）。
+  - 投递按钮：上一条提交的「去掉 `?` 后相同才合」合不了 City of Casey：SEEK 和 LinkedIn 给的是同一个 PageUp 职位（497021）的两种地址（`/apply/896/aw/applicationForm/...?lJobID=497021` 和 `/apply/896/gateway/Default.aspx?...sJobIDs=497021`）。库里还有公司自己域名 + 招聘系统域名、中介跳转 + 招聘系统、`grnh.se` + `greenhouse.io`、`account.amazon.jobs` + `www.amazon.jobs` 这类。现在去官网的链接（不在 SEEK / LinkedIn）一个职位只给一个按钮，有官网抓到的（`source=ats`）用它的地址，没有就用排在前面的；去 SEEK / LinkedIn 的照旧按域名 + 路径比，邮件不合。
+- 文件：`ats.py`（`DEFAULTS` 的 `max_age_days`、`too_old`、`_workday_age`、`fetch_workday` 的 `_age_days`、`crawl_board` 的 `old` / `old_now`、`crawl` 读写 `kv.ats_old`、`PROBE_PER_RUN`）、`test_core.py`（新增 `test_only_recent_jobs`；原有官网测试的假职位日期是写死的，关掉年龄限制）、`searches.example.toml`、`static/index.html`（`applyKey`、`applyGroups`）、`checks/ui_check.mjs`（第 3 项：合成的按钮只查它去官网；一个职位去官网的按钮多于一个就报错）、`ARCHITECTURE.md`（1.2、5.6、5.7、`kv` 键 `ats_old`）、`CHANGELOG.md`（补上一条的提交号）。
+- 数据：无（老职位不动；`kv.ats_old` 下一轮抓取时建）。
+- 验证：
+  - `python3 -m unittest test_core`（41 个）、`python3 -m unittest test_rules`、`python3 docs_check.py`、`node checks/ui_check.mjs`（iPhone 和电脑）都通过。
+  - 改坏一处（不看记下的老职位），`test_only_recent_jobs` 失败。
+  - 真实接口（2026-12-11，`crawl_board` 不写库）：Neara（Ashby）12 个职位留 3 个、跳过老的 9 个；BJAK（Ashby）46 个都是一周内的；REA（Workday）在列表上就跳过 2 个老的、没拉详情。试代号 5 家各用 1.1–1.6 秒。
+  - 投递按钮：在页面里用 `applyGroups` 过了 `/api/jobs?view=all` 的 1000 个职位（324 个多来源），没有一个职位有两个去官网的按钮；City of Casey 那个确认只有一个（PageUp 地址）。
+- 遗留：
+  - 2026-12-11 之前第一次抓带进来的老职位还在待处理里，要手动处理。
+  - 没有日期的官网职位照收；有的公司长期挂同一个职位、日期不刷新，一周后就再也抓不到（已经入库的不受影响）。
+  - 两个官网地址里有一个是中介跳转、又没有官网抓到的帖子时，用的是排在前面那个。
+
+## Treat well-known companies as referral-first, and show one apply button when several sources lead to the same page
+2026-12-11 · bb96e56
 - 起因：用户说大厂不找人内推基本不理（多年的经验：只有刚毕业投 graduate 岗和找人内推的时候有回音，德勤都不回）。大厂指澳洲叫得上名字的公司（Amazon、Google、四大、Kmart、Officeworks、Chemist Warehouse……），不是按招聘系统分；三样都要：标出大厂、内推联系记录、校友 / 前同事搜索链接。
 - 改了什么：
   - 大厂名单：代码里约 100 家（`referral.BIG_SEED`，每家几种写法），按公司名去掉后缀后**完整相等**匹配，相近的小公司不会算进来。网页上详情「⋯」可以「标为大厂 / 不算大厂」，「我的」页列出自己加的和去掉的、可撤销。

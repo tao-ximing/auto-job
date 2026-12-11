@@ -35,7 +35,7 @@ LABEL = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "smartr
          "oracle": "Oracle", "pageup": "PageUp", "amazon": "Amazon"}
 # 能按公司代号试的。Workable 不在里面：试代号的请求一多它就一直回 429（2026-12-11 实测停 20 秒也不恢复），只从链接 / 手动加
 PROBE_ATS = ["greenhouse", "lever", "ashby", "smartrecruiters", "breezy", "bamboohr", "teamtailor", "rippling"]
-PROBE_PER_RUN = 40
+PROBE_PER_RUN = 150   # 一家约 1.3 秒（8 个系统并发，2026-12-11 实测），150 家约 3 分钟
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 # 职位名和地点的默认筛选。searches.toml 的 [ats] 里写了同名的键就用那边的。
@@ -48,6 +48,8 @@ DEFAULTS = {
                           r"adelaide", r"\bsa\b", r"south australia", r"canberra", r"\bact\b", r"hobart", r"tasmania", r"\btas\b",
                           r"darwin", r"\bnt\b", r"gold coast", r"newcastle", r"wollongong"],   # 澳洲其他城市：只有远程才要
     "remote_region_patterns": [r"\banz\b", r"\bapac\b", r"asia.?pacific", r"oceania"],   # 远程且限这些地区也要
+    # 只要发布 N 天以内的新职位（0 = 不限）。官网上常年挂着的老职位多半招满了，第一次抓一家公司时会一次进来几十条（2026-12-11 用户选的一周）
+    "max_age_days": 7,
 }
 AU_CODES = {"au", "aus", "australia"}
 
@@ -370,12 +372,24 @@ def fetch_workday(board):
             lt = j.get("locationsText") or ""
             yield {"id": j["externalPath"], "title": j.get("title"), "location": "" if re.fullmatch(r"\d+ Locations", lt) else lt,
                    "country": "AU" if au else None, "remote": None, "url": None, "apply_url": None, "posted_at": None,
-                   "_detail": base + j["externalPath"]}
+                   "_age_days": _workday_age(j.get("postedOn")), "_detail": base + j["externalPath"]}
         body["offset"] += 20
         if body["offset"] >= min(total, 1000) or not page.get("jobPostings"):
             return
         time.sleep(0.3)
         page = http(base + "/jobs", body, hdr)
+
+
+def _workday_age(s):
+    """列表里的「Posted Today / Yesterday / 3 Days Ago / 30+ Days Ago」→ 天数；认不出 None。职位重新挂出来时会刷新，
+    比详情里的 startDate 新（2026-12-11 REA：列表 Today、startDate 11 天前）。"""
+    s = (s or "").lower()
+    if "today" in s:
+        return 0
+    if "yesterday" in s:
+        return 1
+    m = re.search(r"(\d+)(\+)?\s*days?", s)
+    return int(m.group(1)) + (1 if m.group(2) else 0) if m else None
 
 
 def detail_workday(j, board):
@@ -689,12 +703,32 @@ def add(conn, q, origin="manual"):
 
 
 # ── 抓取 ──
-def crawl_board(b, cfg, known, search, throttled=None):
+def too_old(j, cfg):
+    """发布超过 max_age_days 天：只要有一个日期在期限内就不算老（Workday 列表的天数、发布时间）。没有日期的不算老（判断不了）。"""
+    days = cfg.get("max_age_days") or 0
+    if not days:
+        return False
+    ages = []
+    if j.get("_age_days") is not None:
+        ages.append(j["_age_days"])
+    if j.get("posted_at"):
+        try:
+            ages.append((datetime.now(timezone.utc) - datetime.fromisoformat(j["posted_at"].replace("Z", "+00:00"))).days)
+        except ValueError:
+            pass
+    return bool(ages) and min(ages) > days
+
+
+def crawl_board(b, cfg, known, search, throttled=None, old=None, old_now=None):
     """拉一家：yield 交给 Ingestor.add 的帖子。已见的只带必填字段（更新 last_seen）。
+    太老的新职位（too_old）不入库，id 记进 old_now；old 是以前记下的，这一轮直接跳过、不再拉详情
+    （BambooHR、Rippling 的日期要拉详情才有，不记的话每轮都要白拉一遍）。
     throttled：这一轮拉详情被限流过的招聘系统（多家共用，crawl 传进来）。限流是按 IP、跨公司的（Workday），
     一家被限了，同一系统后面的公司这一轮都不再拉详情，免得每家先白等 25 秒。"""
     ats, board = b["ats"], b["board"]
     throttled = set() if throttled is None else throttled
+    old = set() if old is None else old
+    old_now = set() if old_now is None else old_now
     skipped = 0
     for j in FETCH[ats](board):
         if not j.get("title") or not want_title(j["title"], cfg):
@@ -704,6 +738,9 @@ def crawl_board(b, cfg, known, search, throttled=None):
         sid = f"{ats}:{board}:{j['id']}"
         if sid in known:
             yield {"source": "ats", "source_id": sid, "search": search}
+            continue
+        if sid in old or too_old(j, cfg):   # 列表上就看得出老的：不拉详情
+            old_now.add(sid)
             continue
         if ats in DETAIL:
             if ats in throttled:   # 等过还被限流：剩下的新职位这一轮不拉详情、不入库，下一轮再拉
@@ -719,6 +756,9 @@ def crawl_board(b, cfg, known, search, throttled=None):
                     continue
             time.sleep(1 if ats == "workday" else 0.3)
         if not want_location(j, cfg):   # 拉了详情地点才完整（Workday 多地点、Oracle 等）；还是不知道的不要
+            continue
+        if too_old(j, cfg):   # 拉了详情才有日期的（BambooHR、Rippling、Workday 的 startDate）
+            old_now.add(sid)
             continue
         remote = bool(j.get("remote")) or bool(re.search(r"\bremote\b", j.get("location") or "", re.I))
         url = j.get("url") or j.get("apply_url")
@@ -741,11 +781,14 @@ def crawl(conn, ing, cfg, is_network_error=lambda e: False, since=None):
     seen = new = failed = done = 0
     net_err = None
     throttled = set()
+    # 太老、没入库的职位 id（kv.ats_old）。只有 crawl 写这个键；读和写之间有网络请求，不占写锁
+    r = conn.execute("SELECT value FROM kv WHERE key='ats_old'").fetchone()
+    old, old_now, crawled = set(json.loads(r[0])) if r else set(), set(), set()
     for b in boards:
         n_seen = n_new = 0
         err, disable = None, False
         try:
-            for p in crawl_board(b, cfg, known, f"官网 · {LABEL[b['ats']]}", throttled):
+            for p in crawl_board(b, cfg, known, f"官网 · {LABEL[b['ats']]}", throttled, old, old_now):
                 r = ing.add(p)
                 conn.commit()
                 n_seen += 1
@@ -769,7 +812,13 @@ def crawl(conn, ing, cfg, is_network_error=lambda e: False, since=None):
         conn.commit()
         seen += n_seen; new += n_new
         done += 1
+        if not err:
+            crawled.add(f"{b['ats']}:{b['board']}:")
         time.sleep(0.5)
+    # 这一轮拉完的公司只留这一轮还看到的（下架的自然去掉）；没拉到的公司原样保留
+    keep = {s for s in old if not any(s.startswith(k) for k in crawled)} | old_now
+    conn.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('ats_old', ?)", (json.dumps(sorted(keep)),))
+    conn.commit()
     return seen, new, failed, done, net_err
 
 
