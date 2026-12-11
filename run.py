@@ -3,12 +3,13 @@
 用法:
   python3 run.py                    # SEEK + LinkedIn，SEEK 看最近 3 天，LinkedIn 看最近 24 小时
   python3 run.py --only seek
+  python3 run.py --only ats         # 公司官网职位（ats.py），不看间隔
   python3 run.py --seek-days 7 --linkedin-window week --linkedin-max-new 40
 
 每个平台一条 runs 记录。抓到 0 条也算异常（多半是登录过期或页面改版），网页顶部会显示警告。
 """
 import argparse, json, os, socket, subprocess, sys, tempfile, time, tomllib, traceback, urllib.error
-import linkedin_guest, rules, seek
+import ats, linkedin_guest, rules, seek
 from db import ACTIVE_SQL, PENDING_SQL, STATUS_LABEL, connect, now
 from ingest import Ingestor
 
@@ -19,7 +20,7 @@ WINDOWS = {"24h": 86400, "week": 604800, "month": 2592000}
 # ── 网络：短暂断网（实测 2026-12-05 断了几分钟，整轮三个来源全报错、每分钟的邮件检查崩溃推送）时等一等再继续 ──
 NET_WAIT = 600    # 一轮里最多等这么久（秒）；等过一次还不通，这一轮后面的来源只再试一下、不再等
 NET_STEP = 15
-HOSTS = {"seek": "au.seek.com", "linkedin": "www.linkedin.com", "gmail": "gmail.googleapis.com"}
+HOSTS = {"seek": "au.seek.com", "linkedin": "www.linkedin.com", "gmail": "gmail.googleapis.com", "ats": "boards-api.greenhouse.io"}
 _net_gave_up = False
 
 
@@ -213,6 +214,47 @@ def run_linkedin_guest(conn, ing, conf, cfg):
     return seen, new, None
 
 
+# ── 公司官网职位（ats.py）──
+ATS_MIN_INTERVAL = 170   # 分钟：官网职位约 3 小时抓一次（定时器每小时触发，有随机延迟，差几分钟也算到点）
+
+def ats_due(conn, min_interval):
+    if not min_interval:
+        return True
+    r = conn.execute("SELECT (julianday('now') - julianday(max(started_at))) * 1440 FROM runs WHERE source='ats'").fetchone()
+    return r[0] is None or r[0] >= min_interval
+
+
+def run_ats(conn, ing, conf):
+    """先补名单（官网链接里认出来的、按公司名试代号的），再把名单上的公司全拉一遍。
+    单家出错只记在 ats_boards.error；全部出错或网络一直不通才记 runs.error。抓到 0 条不算错（可能真的没有合适的）。"""
+    rid, seen, new, err = start_run(conn, "ats"), 0, 0, None
+    if not wait_for_network(HOSTS["ats"]):
+        finish_run(conn, rid, 0, 0, net_down_error("ats"), zero_ok=True)
+        return 0, 0
+    try:
+        found = ats.discover_from_postings(conn)
+        tried, probed = ats.probe_companies(conn)
+        print(f"[ats] 名单：从官网链接新加 {found} 家；按公司名试了 {tried} 家，新加 {probed} 家", file=sys.stderr)
+        t0, failed, total = now(), 0, 0
+        for attempt in (1, 2):   # 中途断网：等网络恢复后接着拉还没拉的
+            s, n, f, b, net = ats.crawl(conn, ing, ats.config(conf), is_network_error, since=t0)
+            seen, new, failed, total = seen + s, new + n, failed + f, total + b
+            if not net:
+                break
+            print(f"[ats] 网络出错（{net}），等网络恢复后接着拉", file=sys.stderr)
+            if attempt == 2 or not wait_for_network(HOSTS["ats"]):
+                err = net_down_error("ats")
+                break
+        if not err and total and failed >= total:
+            err = f"{total} 家公司全部出错（看网页「官网公司名单」）"
+        print(f"[ats] 拉了 {total} 家，出错 {failed} 家", file=sys.stderr)
+    except Exception:
+        err = traceback.format_exc(limit=3)
+        print(err, file=sys.stderr)
+    finish_run(conn, rid, seen, new, err, zero_ok=True)
+    return seen, new
+
+
 GMAIL_LOCK = os.path.join(HERE, ".gmail.lock")
 
 
@@ -378,7 +420,7 @@ def linkedin_due(conn, min_interval):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["seek", "linkedin", "gmail"])
+    ap.add_argument("--only", choices=["seek", "linkedin", "ats", "gmail"])
     ap.add_argument("--seek-days", type=float, default=3)
     ap.add_argument("--linkedin-window", choices=list(WINDOWS), default="24h")
     ap.add_argument("--linkedin-pages", type=int, default=8, help="每条搜索最多翻几页（实际按结果数决定）")
@@ -386,6 +428,7 @@ def main():
     ap.add_argument("--notify", action="store_true", help="跑完弹桌面通知（定时任务用）")
     ap.add_argument("--gmail-poll", action="store_true", help="只检查有没有新邮件，有才同步（每分钟的定时任务用）")
     ap.add_argument("--linkedin-min-interval", type=float, default=0, help="距上次 LinkedIn 抓取不到这么多分钟就跳过 LinkedIn")
+    ap.add_argument("--ats-min-interval", type=float, default=ATS_MIN_INTERVAL, help="距上次官网职位抓取不到这么多分钟就跳过（--only ats 时不看）")
     a = ap.parse_args()
     if a.gmail_poll:
         return gmail_poll()
@@ -394,7 +437,7 @@ def main():
     t0 = now()
     ing = Ingestor(conn)
     bg = None
-    if a.only in (None, "seek", "linkedin"):   # 匹配分：后台边抓边打，新职位入库十几秒后就有分数
+    if a.only in (None, "seek", "linkedin", "ats"):   # 匹配分：后台边抓边打，新职位入库十几秒后就有分数
         try:
             import score
             bg = score.Background().start()
@@ -406,6 +449,8 @@ def main():
         print("LinkedIn: 距上次不到 %g 分钟，这次跳过" % a.linkedin_min_interval)
     elif a.only in (None, "linkedin"):
         print("LinkedIn: 看到 %d 条，新增 %d 条" % run_linkedin(conn, ing, conf, a.linkedin_window, a.linkedin_pages, a.linkedin_max_new))
+    if a.only == "ats" or (a.only is None and ats_due(conn, a.ats_min_interval)):   # 不开浏览器，放哪都行；放在 SEEK / LinkedIn 之后
+        print("官网职位: 看到 %d 条，新增 %d 条" % run_ats(conn, ing, conf))
     if a.only in (None, "seek"):   # 放在 LinkedIn 之后：两边共用一个浏览器 profile，不能同时开
         print("SEEK 官网链接：补上 %d 个" % resolve_seek_links(conn))
     if bg:   # 推送之前等后台打完：推送按匹配分挑前几个

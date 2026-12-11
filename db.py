@@ -126,6 +126,24 @@ CREATE TABLE IF NOT EXISTS runs (
   seen INTEGER DEFAULT 0, new INTEGER DEFAULT 0,
   error TEXT
 );
+CREATE TABLE IF NOT EXISTS ats_boards (                -- 要抓官网职位的公司（ats.py）
+  id INTEGER PRIMARY KEY,
+  ats TEXT NOT NULL,                                 -- greenhouse / lever / ashby / … / workday / oracle / pageup（ats.LABEL）
+  board TEXT NOT NULL,                               -- 公司在这个招聘系统上的代号；workday = host/tenant/site，oracle = host/site
+  company TEXT,                                      -- 入库时用的公司名（从 SEEK / LinkedIn 帖子来的就用帖子上的写法）
+  origin TEXT NOT NULL,                              -- apply_url / probe / search / manual
+  enabled INTEGER NOT NULL DEFAULT 1,
+  added_at TEXT NOT NULL,
+  checked_at TEXT, jobs INTEGER,                     -- 上次抓的时间、上次筛过之后的职位数
+  error TEXT,                                        -- 上次出错的原因；NULL = 正常
+  UNIQUE (ats, board)
+);
+CREATE TABLE IF NOT EXISTS ats_probes (                -- 按公司名试过代号的公司（每家只试一次）
+  company_norm TEXT PRIMARY KEY,
+  company TEXT,
+  tried_at TEXT NOT NULL,
+  found TEXT                                         -- 试中的 "ats:board, …"；NULL = 都没有
+);
 """
 
 

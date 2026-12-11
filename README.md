@@ -2,7 +2,7 @@
 
 English | [中文](README.zh-CN.md)
 
-A personal job tracker. It scrapes SEEK and LinkedIn, filters and deduplicates the postings, stores them in SQLite (`jobs.db`), scores each one against my resume with an LLM, and serves a mobile-first web app for reviewing jobs and tracking applications, with push notifications to my phone.
+A personal job tracker. It scrapes SEEK, LinkedIn and company career sites (public ATS APIs such as Greenhouse, Lever, Ashby and Workday), filters and deduplicates the postings, stores them in SQLite (`jobs.db`), scores each one against my resume with an LLM, and serves a mobile-first web app for reviewing jobs and tracking applications, with push notifications to my phone.
 
 - How the project works, data dictionary, API, rules (Chinese): [ARCHITECTURE.md](ARCHITECTURE.md)
 - Change log (Chinese): [CHANGELOG.md](CHANGELOG.md)
@@ -20,7 +20,7 @@ Everything runs as systemd user units, with lingering enabled so they start at b
 
 | Unit | What it does |
 |---|---|
-| `auto-job.timer` → `auto-job.service` | Hourly from 8:00 to 22:00: scrape SEEK + LinkedIn, score new jobs, sync Gmail; notify on new jobs, application updates or errors |
+| `auto-job.timer` → `auto-job.service` | Hourly from 8:00 to 22:00: scrape SEEK + LinkedIn (company career sites about every 3 hours), score new jobs, sync Gmail; notify on new jobs, application updates or errors |
 | `auto-job-mail.timer` → `auto-job-mail.service` | Every minute, all day: check the Gmail historyId and sync only when there is new mail (including email lookup and push) |
 | `auto-job-web.service` | The web app on 127.0.0.1:8765 |
 | `tailscale serve --https=8443` | Publishes the web app to the tailnet |
@@ -48,6 +48,8 @@ Each new job that passes the rule filters is scored 0-100 by the `agy` (Antigrav
 
 ```bash
 python3 run.py                       # scrape once by hand (SEEK last 3 days + LinkedIn last 24 hours)
+python3 run.py --only ats            # company career sites only
+python3 ats.py add <careers-page-url> # add a company to the career-site list
 python3 ingest.py --refilter         # re-run filters after editing filters.toml (keeps manual statuses)
 python3 score.py --rescore           # re-score pending jobs after editing ~/job-match/AGENTS.md
 python3 push.py test "title" "body"  # send a test push to the phone
@@ -68,6 +70,7 @@ python3 run.py --only gmail          # sync Gmail only
 | `seek.py` | SEEK JSON API |
 | `linkedin.mjs` + `browser.mjs` | LinkedIn logged-in mode (dedicated Chrome profile) |
 | `linkedin_guest.py` | LinkedIn guest mode (automatic fallback) |
+| `ats.py` | Company career sites: public job APIs of 11 applicant tracking systems (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Breezy, BambooHR, Teamtailor, Workday, Oracle, PageUp); builds the company list from apply links, by guessing board names from company names, and by hand |
 | `seek_links.mjs` | Company-site apply links for SEEK link-out jobs (opens the apply page in the logged-in profile and records the redirect) |
 | `rules.py` | Normalisation, filters, dedup scoring (pure functions) |
 | `ingest.py` | Ingest, filter, dedup, merge |

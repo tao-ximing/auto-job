@@ -225,7 +225,7 @@ textarea:focus, .field:focus { border-color: var(--accent); }
     </div>
     <div class="search" id="searchBar" hidden>
       <input id="q" type="search" placeholder="搜索当前页：标题 / 公司 / JD" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-      <select id="source" aria-label="平台"><option value="">全部</option><option value="seek">SEEK</option><option value="linkedin">LinkedIn</option></select>
+      <select id="source" aria-label="平台"><option value="">全部</option><option value="seek">SEEK</option><option value="linkedin">LinkedIn</option><option value="ats">官网</option></select>
     </div>
     <nav class="tabbar" id="tabbar"></nav>
   </header>
@@ -260,7 +260,7 @@ const isQuick = p => !!p.quick_apply;
 // 投递链接：一键投的打开 SEEK / LinkedIn 职位页（会交给 App；SEEK App 不接 /apply 投递页）；
 // 外部投递的有官网链接（apply_url）就直接打开官网，没有就打开职位页
 const applyUrl = p => ((p.extra || p).quick_apply ? null : (p.extra || p).apply_url) || p.url;
-const SRC = { seek: 'SEEK', linkedin: 'LinkedIn', email: 'Gmail' };   // email：搜不到职位帖子，按邮件建的职位
+const SRC = { seek: 'SEEK', linkedin: 'LinkedIn', ats: '官网', email: 'Gmail' };   // email：搜不到职位帖子，按邮件建的职位；ats：公司官网招聘系统（ats.py）
 // 邮件标签：邮件说明的职位状态，和职位状态用同一套名字（STATUS）；没认出来的显示"邮件"
 const MAIL_CLS = { rejected: 'bad', interview: 'ok', offer: 'ok', assessment: 'warn' };
 const gmailUrl = t => `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(t)}`;
@@ -690,10 +690,28 @@ function menuSheet() {
       <button data-act="push" id="pushRow"><span>${pushLabel()}</span><span class="sm">${pushHint()}</span></button>
       ${s.unmatched_emails ? `<button data-act="mails"><span>未归类的求职邮件</span><span class="sm" style="color:#e5484d">${s.unmatched_emails} 封</span></button>` : ''}
       <button data-act="go-all"><span>查看全部职位</span><span class="sm">${s.views?.all ?? ''}</span></button>
+      <button data-act="ats"><span>官网公司名单</span><span class="sm">直接抓这些公司官网上的职位</span></button>
       ${s.pending_dups ? `<button data-act="go-all"><span>疑似重复待确认</span><span class="sm">${s.pending_dups} 组（打开职位处理）</span></button>` : ''}
     </div>
     <h4 style="margin-top:14px">同步状态</h4>${runs || '<div class="d-sub">还没有抓取记录</div>'}
-    <div class="d-sub" style="font-size:12px;margin-top:10px">白天每小时抓一次 SEEK 和 LinkedIn；Gmail 每分钟检查一次，有新邮件就同步。</div>`);
+    <div class="d-sub" style="font-size:12px;margin-top:10px">白天每小时抓一次 SEEK 和 LinkedIn，约每 3 小时抓一次公司官网；Gmail 每分钟检查一次，有新邮件就同步。</div>`);
+}
+
+// ── 官网公司名单（ats.py）：每家用什么招聘系统、怎么发现的、上次抓到几个合适的职位；可以关掉、手动加 ──
+const ATS_ORIGIN = { apply_url: '投递链接里认出的', probe: '按公司名试出的', search: '搜索找到的', manual: '手动加的' };
+async function atsSheet() {
+  const d = await api('/api/ats');
+  const on = d.boards.filter(b => b.enabled).length;
+  openSheet(`<h4>官网公司名单</h4>
+    <p>约每 3 小时把这些公司官网上的职位拉一遍，按职位名和地点（墨尔本 / 澳洲远程）筛过再入库，和 SEEK、LinkedIn 一起去重。
+      名单自动增长：SEEK / LinkedIn 上的官网投递链接会被认出来；库里的公司名也会挨个去各招聘系统试（已试 ${d.probe.done} / ${d.probe.total} 家）。</p>
+    <div style="display:flex;gap:8px;margin-bottom:12px"><input class="field" id="ats-q" placeholder="公司名或招聘页链接" style="flex:1">
+      <button class="btn primary" data-act="ats-add">加</button></div>
+    <div class="d-sub" style="margin-bottom:6px">${on} 家在抓${d.boards.length > on ? `，${d.boards.length - on} 家已关` : ''}</div>
+    ${d.boards.map(b => { const l = extLink(b.url); return `<div class="mail" style="cursor:default${b.enabled ? '' : ';opacity:.55'}">
+      <div class="s"><a href="${esc(l.href)}"${l.target} rel="noopener">${esc(b.company || b.board)}</a></div>
+      <div class="sn">${esc(b.label)} · ${ATS_ORIGIN[b.origin] || esc(b.origin)}${b.checked_at ? ` · 上次 ${ago(b.checked_at)}，合适的 ${b.jobs ?? 0} 个` : ' · 还没抓过'}${b.error ? ` · <b style="color:var(--bad-ink)">${esc(b.error)}</b>` : ''}</div>
+      <div class="row-btns"><button class="btn" data-ats-toggle="${b.id}" data-v="${b.enabled ? 0 : 1}">${b.enabled ? '不抓这家' : '恢复抓取'}</button></div></div>`; }).join('')}`);
 }
 
 // ── 未归类邮件：关联到职位 / 忽略 ──
@@ -736,7 +754,7 @@ document.addEventListener('click', e => {
   copyText(a.dataset.mailQ).finally(() => { location.href = 'googlegmail://'; });
 });
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-block],[data-unblock],[data-copy],[data-pedit],[data-psave],[data-pdel],[data-view],[data-id],[data-status],[data-act],[data-dup],[data-delqa],[data-open],[data-sheet-status],[data-qa-save],[data-mail-link],[data-mail-ignore],[data-pick-job]');
+  const t = e.target.closest('[data-block],[data-unblock],[data-copy],[data-pedit],[data-psave],[data-pdel],[data-view],[data-id],[data-status],[data-act],[data-dup],[data-delqa],[data-open],[data-sheet-status],[data-qa-save],[data-mail-link],[data-mail-ignore],[data-pick-job],[data-ats-toggle]');
   if (!t) return;
   if (t.dataset.block != null || t.dataset.unblock != null) {
     const on = t.dataset.block != null, company = on ? t.dataset.block : t.dataset.unblock;
@@ -789,6 +807,10 @@ document.addEventListener('click', async e => {
     return;
   }
   if (t.dataset.sheetStatus) { closeSheet(); return setStatus(t.dataset.sheetStatus); }
+  if (t.dataset.atsToggle) {
+    await api('/api/ats/toggle', { id: Number(t.dataset.atsToggle), enabled: t.dataset.v === '1' });
+    await atsSheet(); return toast(t.dataset.v === '1' ? '已恢复，下次一起抓' : '已关掉，以后不抓这家');
+  }
   if (t.dataset.qaSave) {
     const question = $('qa-q').value.trim(), answer = $('qa-a').value.trim();
     if (!answer) { toast('先写点内容'); return; }
@@ -828,6 +850,14 @@ document.addEventListener('click', async e => {
     case 'go-all': closeSheet(); state.view = 'all'; await loadSummary(); return loadList();
     case 'push': return pushAction();
     case 'mails': return mailsSheet();
+    case 'ats': return atsSheet();
+    case 'ats-add': {
+      const q = $('ats-q').value.trim();
+      if (!q) return toast('填公司名或招聘页链接');
+      t.disabled = true; toast('正在各招聘系统里找…');
+      try { const r = await api('/api/ats/add', { q }); await atsSheet(); return toast(r.message); }
+      finally { t.disabled = false; }
+    }
   }
 });
 

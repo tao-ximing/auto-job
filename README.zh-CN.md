@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-抓 SEEK + LinkedIn 的职位 → 过滤、去重 → SQLite（`jobs.db`）→ 网页查看、跟踪申请 → 手机推送。
+抓 SEEK + LinkedIn + 公司官网招聘系统（Greenhouse、Lever、Ashby、Workday 等的公开接口）的职位 → 过滤、去重 → SQLite（`jobs.db`）→ 网页查看、跟踪申请 → 手机推送。
 
 - 项目说明（结构、数据字典、接口、规则）：[ARCHITECTURE.md](ARCHITECTURE.md)
 - 修改记录：[CHANGELOG.md](CHANGELOG.md)
@@ -20,7 +20,7 @@
 
 | 单元 | 作用 |
 |---|---|
-| `auto-job.timer` → `auto-job.service` | 8:00–22:00 每小时抓一次 SEEK + LinkedIn + 同步 Gmail；有新职位、申请结果或出错就通知 |
+| `auto-job.timer` → `auto-job.service` | 8:00–22:00 每小时抓一次 SEEK + LinkedIn（公司官网约 3 小时一次）+ 同步 Gmail；有新职位、申请结果或出错就通知 |
 | `auto-job-mail.timer` → `auto-job-mail.service` | 全天每分钟查一次 Gmail historyId，有新邮件才同步（含邮件补抓、推送） |
 | `auto-job-web.service` | 网页，127.0.0.1:8765 |
 | `tailscale serve --https=8443` | 把网页发布到 tailnet |
@@ -39,6 +39,8 @@ LinkedIn 登录模式的 Chrome 跑在 Xvfb 虚拟屏幕上（不弹窗口；`su
 
 ```bash
 python3 run.py                       # 手动抓一遍（SEEK 3 天 + LinkedIn 24 小时）
+python3 run.py --only ats            # 只抓公司官网
+python3 ats.py add <招聘页链接>       # 往官网公司名单里加一家
 python3 ingest.py --refilter         # 改了 filters.toml 后重算过滤（保留手动状态）
 python3 score.py --rescore           # 改了 ~/job-match/AGENTS.md 后给待处理的重新打分
 python3 push.py test "标题" "内容"    # 给手机发一条测试推送
@@ -59,6 +61,7 @@ python3 run.py --only gmail          # 只同步 Gmail
 | `seek.py` | SEEK JSON 接口 |
 | `linkedin.mjs` + `browser.mjs` | LinkedIn 登录模式（专用 Chrome profile） |
 | `linkedin_guest.py` | LinkedIn 不登录模式（自动兜底） |
+| `ats.py` | 公司官网招聘系统：11 种 ATS 的公开职位接口（Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Workday、Oracle、PageUp）；公司名单从官网投递链接认、按公司名试代号、手动加 |
 | `seek_links.mjs` | SEEK 外部投递职位的官网链接（登录 profile 打开投递页，记下跳转地址） |
 | `rules.py` | 规范化、过滤、去重打分（纯函数） |
 | `ingest.py` | 入库、过滤、去重、合并 |

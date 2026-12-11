@@ -5,6 +5,7 @@
 //   4. 详情里的「复制」按钮复制完整 JD（多来源的第二个也试）
 //   5. 详情里「找人内推」的三个 LinkedIn 人员搜索链接、公司名清理，中介帖的提示
 //   6. 「打开邮件」：电脑上开网页版那一封；iPhone 上复制搜索词再打开 Gmail App
+//   7. 设置里的「官网公司名单」能打开，条数和 /api/ats 一致
 //
 // 用法：node checks/ui_check.mjs [http://127.0.0.1:8765]
 import { createRequire } from 'module';
@@ -37,7 +38,7 @@ if (scripts.length && !errors.length) ok(`内联脚本语法（${scripts.length}
 
 // ── 3 用到的数据：每种情况找一个职位 ──
 const jobs = await (await fetch(BASE + '/api/jobs?view=all')).json();
-const SRC = { seek: 'SEEK', linkedin: 'LinkedIn', email: 'Gmail' };
+const SRC = { seek: 'SEEK', linkedin: 'LinkedIn', ats: '官网', email: 'Gmail' };
 // 预期：用哪个地址、iPhone 上是不是去 Chrome、按钮文字（和 ARCHITECTURE.md 5.6 一致）
 const expect = p => {
   const dest = p.quick_apply ? p.url : (p.apply_url || p.url);
@@ -55,6 +56,7 @@ const cases = [  // [名字, 条件, 必须有]
   ['不知道是不是一键投，没有官网链接（老帖子）', p => p.source !== 'email' && p.quick_apply == null && !p.apply_url, false],
   ['不知道是不是一键投，有官网链接', p => p.source !== 'email' && p.quick_apply == null && p.apply_url, false],
   ['按邮件建的职位', p => p.source === 'email', false],
+  ['官网招聘系统的职位', p => p.source === 'ats', false],
 ].map(([name, pred, required]) => {
   for (const j of jobs) { const p = j.postings.find(pred); if (p) return { name, required, id: j.id, post: p, ...expect(p) }; }
   return { name, required, id: null };
@@ -207,6 +209,27 @@ for (const dev of ['iPhone 13', 'Desktop Chrome']) {
       } catch (e) { fail(`${dev} 打开邮件：${e.message.split('\n')[0]}`); }
       finally { await context.close(); }
     }
+  }
+  // ── 7. 官网公司名单 ──
+  {
+    const d = await (await fetch(BASE + '/api/ats')).json();
+    try {
+      await page.goto(BASE + '/');
+      // 等页面启动完（列表画出来）再点菜单：太早点的话菜单打不开（2026-12-11 偶发超时）
+      await page.waitForFunction(() => document.querySelector('#list')?.children.length > 0, null, { timeout: 15000 });
+      await page.click('#menuBtn');
+      // 等弹层滑到位再点：还在滑的时候按钮在屏幕外，Playwright 会先把它滚进来，这一滚就是「下滑关闭」，弹层关掉（2026-12-11 偶发超时）
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-act="ats"]'); if (!el) return false;
+        const y = el.getBoundingClientRect().y, same = y === window.__atsY; window.__atsY = y;
+        return same && y >= 0 && y < innerHeight;
+      }, null, { timeout: 10000, polling: 150 });
+      await page.click('[data-act="ats"]', { timeout: 10000 });
+      await page.waitForSelector('[data-ats-toggle]', { timeout: 10000, state: 'attached' }).catch(() => {});
+      const n = await page.$$eval('[data-ats-toggle]', x => x.length);
+      if (n !== d.boards.length) throw new Error(`名单应该有 ${d.boards.length} 家，页面上 ${n} 家`);
+      ok(`官网公司名单 ${n} 家`);
+    } catch (e) { fail(`${dev} 官网公司名单：${e.message.split('\n')[0]}`); }
   }
   if (pageErrors.length) fail(`${dev} 脚本报错：${pageErrors.join(' | ')}`);
 }

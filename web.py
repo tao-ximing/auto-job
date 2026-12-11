@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from db import ACTIVE_SQL, STATUSES, connect, now
 from ingest import merge_jobs, refilter_company
 from score import RANK_SQL
-import push, gmail_sync, rules
+import ats, push, gmail_sync, rules
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIEWS = {
@@ -264,6 +264,18 @@ class H(BaseHTTPRequestHandler):
                 rules.set_blocked(name, bool(b.get("blocked", True)), now())
                 n = refilter_company(c, name)
                 return self.send(200, {"ok": True, "jobs": n, "list": rules.blocked_list()})
+            if method == "GET" and path == "/api/ats":   # 官网公司名单（ats.py）
+                return self.send(200, ats.boards(c))
+            if method == "POST" and path == "/api/ats/add":   # 加一家：招聘页链接或公司名（公司名会去各招聘系统试代号，要几秒）
+                q = str(self.body().get("q") or "").strip()[:300]
+                if not q:
+                    return self.send(400, {"error": "q required"})
+                return self.send(200, ats.add(c, q))
+            if method == "POST" and path == "/api/ats/toggle":   # 开 / 关一家
+                b = self.body()
+                n = c.execute("UPDATE ats_boards SET enabled=? WHERE id=?", (1 if b.get("enabled") else 0, int(b.get("id") or 0))).rowcount
+                c.commit()
+                return self.send(200 if n else 404, {"ok": bool(n)})
             if method == "GET" and path == "/api/profile":   # 「我的」页：投递时要填的个人信息，存在本地库里（不进 git）
                 r = c.execute("SELECT value FROM kv WHERE key='profile'").fetchone()
                 return self.send(200, json.loads(r[0]) if r else DEFAULT_PROFILE)

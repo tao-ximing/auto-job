@@ -19,3 +19,9 @@ keywords = "data engineer"
 geoId = "101452733"
 require_remote = true
 extra_params = { f_SAL = "f_SA_id_225001:272001" }
+
+# 公司官网招聘系统（ats.py）：可选。不写就用 ats.DEFAULTS；写了哪个键就覆盖哪个（正则，不分大小写）。
+# 地点：local 直接要；在澳洲且远程（或远程限 remote_region）要；只写 Australia 的要；other_au 的非远程不要；海外不要。
+# [ats]
+# title_patterns = ["engineer", "developer", "\\bai\\b", "machine learning"]
+# local_patterns = ["sydney", "\\bnsw\\b"]

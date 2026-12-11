@@ -17,8 +17,34 @@
 
 ---
 
-## Open emails in the Gmail app on iPhone: copy a search for the message, then open the app
+## Pull jobs straight from company career sites: 11 applicant tracking systems, deduplicated with SEEK and LinkedIn
 2026-12-11 · 
+- 起因：用户想找 SEEK / LinkedIn 上没发出来的职位，要求把公司官网的招聘系统也加进来一起去重（「还有啥别的招聘系统么，要加就都加上呗」）；又问公司名单怎么来，选了自动建名单 + 网页上手动加。
+- 改了什么：
+  - 新来源 `ats`（网页上叫「官网」）：调 11 种招聘系统的公开职位接口（Greenhouse、Lever、Ashby、SmartRecruiters、Workable、Breezy、BambooHR、Teamtailor、Workday、Oracle HCM、PageUp），不登录、不开浏览器。按职位名（工程 / AI 类）和地点（墨尔本、澳洲远程、只写 Australia 的）筛，新职位拉 JD 后和 SEEK / LinkedIn 一起入库、去重、打分、推送。整轮抓取里约 3 小时跑一次（`--ats-min-interval`，默认 170 分钟），定时器不用改。
+  - 公司名单：每轮从 SEEK / LinkedIn 帖子的官网投递链接里认出招聘系统和代号；每轮再拿库里 40 家公司名去 7 个系统试代号（有职位、接口给的公司名完全相等才算；接口不给公司名的要至少有一个澳洲职位）；搜索引擎找到的用 `ats.py add` 加；网页菜单「官网公司名单」能看名单、开关、贴链接或公司名加。
+  - 出错处理：单家出错只记在名单上，全部出错或网络一直不通才标红；招聘页 404 自动关掉这家；中途断网停在那家、恢复后接着拉；试代号时网络拿不准不记成"没有"；429 等 5 秒、20 秒重试，还被限流就同一招聘系统剩下的新职位（这家和后面的公司）这一轮都不拉详情，下一轮再拉（Workday 限流按 IP、跨公司）。
+  - Workday 列表先按澳洲筛：有「Australia」国家项用国家项，只有城市级地点项（Palo Alto Networks）选所有澳洲地点。之前没筛的会给全世界一千多个职位逐个拉详情。
+  - 投递按钮：官网职位是「去官网投递」，iPhone 上走 Chrome（`quick_apply` 总是 false）。
+- 文件：`ats.py`（新）、`db.py`（表 `ats_boards`、`ats_probes`）、`run.py`（`ATS_MIN_INTERVAL`、`ats_due`、`run_ats`、`HOSTS["ats"]`、`--only ats`、`--ats-min-interval`）、`web.py`（`GET /api/ats`、`POST /api/ats/add`、`POST /api/ats/toggle`）、`static/index.html`（`SRC` 加「官网」、来源下拉框、菜单「官网公司名单」`atsSheet`、开关和添加）、`checks/ui_check.mjs`（官网职位的投递链接、第 7 项官网公司名单：等页面启动完、弹层滑到位再点）、`test_core.py`（新增 `OfficialSites` 11 个）、`searches.example.toml`（可选 `[ats]` 段的说明）、`ARCHITECTURE.md`（总览、1.2、第 2 节、3.1、第 4 节两张新表和 `postings` / `search_hits` / `runs` / 4.1、5.6、新 5.7、第 6–11 节）、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`（顶部表格加 4 行；补上 6 条旧记录的提交号）。
+- 数据：
+  - 改表前备份 `jobs.db-before-ats-20261211`（项目目录，不进 git）。两张新表由 `db.connect()` 建，老数据不动。
+  - 名单（2026-12-11）：从官网链接认出 111 家（Workday 39、Ashby 22、Greenhouse 18、SmartRecruiters 8、PageUp 7、Oracle 6、Lever 4、BambooHR 2、Teamtailor 2、Workable 2、Breezy 1）；试代号到这时试了 74 家、加了 7 家；搜索引擎找到、手动加 2 家（Axon、BJAK；另有 Grafana Labs、Kraken、Mable 已在名单上，Lyrebird Health、Amber Electric 的 Lever 页当时没有职位，没加）。
+  - 手动改：BJAK 的公司名（Ashby 不给公司名，原来是代号 `bjakcareer`）；前两次试跑是改代码后手动停的，`runs` 1421、1423 补了 `finished_at` 和 error「手动停止（改代码后重跑）」。
+  - 试代号试中的 20 家用最终规则复查（`try_board`）：关掉 5 家同名的别家公司（Breezy `iterate` 都柏林、Ashby `andromeda` / `propel` / `hatch` 和 BambooHR `andromeda` 美国），error 写「复查：…」；BambooHR `seek`（犹他州的 Seek，有一个墨尔本职位，规则挡不住）手动关掉。这些公司没有职位入库过（按 `extra` 的 ats / board 查过）。
+  - 前两次试跑是旧代码、中途停的：第一次入库官网帖子 90 条（Workday 没按澳洲筛、拉详情一直 429 时停的），第二次入库 17 条（CommBank 拉详情一直 429 时停的）。
+- 验证：
+  - `python3 -m unittest test_core`（34 个通过）、`python3 -m unittest test_rules`（通过）、`python3 docs_check.py`（通过）、`node checks/ui_check.mjs` 对正式服务通过（iPhone 和电脑，含官网职位的投递链接和官网公司名单），连跑 5 次都过。第 7 项起初偶发超时：菜单弹层还在滑入时按钮在屏幕外，Playwright 点之前先把它滚进来，这一滚触发了「下滑关闭」；改成等按钮位置稳定再点（真人点不会这样，页面不用改）。
+  - 逐个改坏 8 处，各自的测试都失败：断网时把这家记成拉过、试代号拿不准时记成没有、公司名前缀匹配、`want_location` 不看职位名括号、拉详情被限流后继续拉、限流不跨公司共享、拉完把网页上关掉的公司又打开、不给公司名时不要求澳洲职位。
+  - 11 种系统都用真实公司试过接口（REA Workday、Airwallex Ashby、MYOB Lever、Oracle `ebuu`、PageUp 772 等），以及不存在的代号各回什么（多数 404，SmartRecruiters 200 空，BambooHR 跳回官网首页）。
+  - 真实抓取 `python3 run.py --only ats`（不推送，2026-12-11 第三次试跑，`runs` 1424）：拉了 123 家，出错 1 家（Corrs Chambers Westgarth 的 PageUp 页 404，自动关掉），看到 366 条、新增 259 条，用时 18.4 分钟（第一次，几乎每条都要拉详情）。库里官网帖子共 366 条（含前两次的 107 条），203 条挂到了 SEEK / LinkedIn 已有的职位上；只在官网上、没被过滤的职位 81 个。Workday 拉详情普遍被限流（Palo Alto、NVIDIA、Aurecon 等），按设计留到下一轮。打分 68 个，失败 0。紧接着第四次（`runs` 1428，还是限流不跨公司共享之前的代码）：看到 392 条、新增 26 条，用时 14.4 分钟，其中约十家 Workday 每家先白等 25 秒——这就是改成跨公司共享限流的原因；改了之后的整轮用时没再实测。整轮抓取平时 5–16 分钟（`journalctl` 2026-12-10/11），加上官网仍在 `TimeoutStartSec=45min` 之内，待下一次定时任务确认。
+- 遗留：
+  - Workday、Oracle、PageUp 只能从链接加；Ashby、Breezy 不给公司名，试代号可能试中同名的别家公司（地点筛选挡住海外职位，发现了在网页上关掉）。
+  - 职位下架不会标记（和 SEEK / LinkedIn 一样）。
+  - 试过一次没试中的公司以后不再试。
+
+## Open emails in the Gmail app on iPhone: copy a search for the message, then open the app
+2026-12-11 · cd80b95
 - 起因：用户要求点「打开邮件」直接打开 iPhone 上 Gmail App 里的那封邮件。之前是网页版链接（`https://mail.google.com/...`，新标签页），在主屏幕 PWA 里开在内嵌浏览器。
 - 改了什么：
   - 查下来 iPhone 上没有能直接打开某一封邮件的链接（见顶部表格），用户选了「复制搜索词 + 打开 App」。
@@ -33,7 +59,7 @@
 - 遗留：只能停在收件箱，要自己在搜索框粘贴；标题被改过（比如 Re:）的会话靠发件人 + 标题可能搜不到，搜不到时把引号里的部分删掉再搜。
 
 ## Ride out short network outages: wait and retry instead of reporting every source as failed
-2026-12-05 · 
+2026-12-05 · 06d211e
 - 起因：2026-12-05 19:01 前后断网两三分钟。每分钟的邮件检查直接崩溃（退出码 1，触发 OnFailure 推送「抓取崩溃」）；19:04 的整轮抓取 SEEK、LinkedIn、Gmail 全部报 `Temporary failure in name resolution`，LinkedIn 还被当成登录失效、提示重新登录。网页顶部红条一直挂到下一轮。2026-12-03 18:00 SEEK 也有一次读超时。
 - 改了什么：
   - 每个来源开始前先连一下它的主机，连不上每 15 秒试一次，最多等 10 分钟；一轮里等满过一次后，后面的来源不再等。10 分钟还不通才记一条「网络不通：等了 10 分钟还连不上 <主机>，这一轮跳过」，不再是一大段 traceback。
@@ -54,7 +80,7 @@
   - 已经显示的红条要等下一轮整点抓取成功后才消失。
 
 ## Find people to ask for a referral: LinkedIn people-search links in the job detail
-2026-12-04 · 
+2026-12-04 · 1e1cfa3
 - 起因：用户说海投没用，要加公司里的人求内推，希望在职位里直接给出 LinkedIn 上可以加的人。
 - 改了什么：详情里投递按钮下面加「找人内推」，三个 LinkedIn 人员搜索链接：二度人脉、工程师、招聘 / HR，都限定这家公司（关键词）和澳大利亚。程序本身不访问 LinkedIn，点开后在 LinkedIn 里自己挑人加。公司名去掉 Pty Ltd、Australia、Group 等后缀再搜（「Accenture Australia」→「Accenture」）。所有来源都是中介帖时提示搜到的是中介的人。卡片里的按钮换了底色。
 - 文件：`static/index.html`（`AU_GEO`、`companyName`、`peopleSearch`、`referralHtml`、`renderDetail`、`.sec .link-btn` 样式）、`checks/ui_check.mjs`（新增「找人内推」检查）、`ARCHITECTURE.md`（第 2 节、第 8 节「网页」、第 9 节「网页 / iPhone」、第 10 节）、`CHANGELOG.md`（放弃方案表加一行）。
@@ -69,7 +95,7 @@
   - 只按关键词匹配公司名，没用 LinkedIn 的公司 id（`currentCompany`）：库里没有公司 id，要拿就得去 LinkedIn 抓。名字很普通的公司（如 Salt）会搜到不相干的人。
 
 ## Copy a job's JD with one tap from the detail panel
-2026-12-04 · 
+2026-12-04 · f3bb065
 - 起因：用户要求给 JD 加一键复制。
 - 改了什么：详情「职位描述」标题旁加「复制」，复制第一个来源的完整 JD；同一职位有其他来源时，每个来源的 JD 折叠标题里也有「复制」，点了不会展开 / 收起。复制的是接口返回的原文，不受页面折叠影响；没有 JD 的不显示按钮。复制成功弹「已复制 JD」。
 - 文件：`static/index.html`（`renderDetail`、点击处理 `jd-copy`）、`checks/ui_check.mjs`（新增「复制 JD」检查）、`ARCHITECTURE.md`（第 2 节 ui_check 说明、第 8 节「网页」、第 9 节「网页 / iPhone」、第 10 节）。
@@ -78,7 +104,7 @@
 - 遗留：无。
 
 ## New jobs stay hidden until they are scored, for at most 90 minutes
-2026-12-01 · 
+2026-12-01 · 2961a95
 - 起因：用户在「待处理」里看到「待打分」的职位，要求没打分的先不要显示。查日志：截图里的 #932 入库 17 秒后就打上分，截图正好在这中间；但 #919 打分超时（240 秒），等下一轮补打，约 63 分钟里一直显示「待打分」。
 - 改了什么：
   - 「待处理」的列表和数字不再包含还在等打分的新职位（状态 new、没分、没手动放行、入库不到 90 分钟）。满 90 分钟还没分的照样显示（带「待打分」），agy 一直失败也不会漏。手动放行的、标了想投的马上显示。「全部」不受影响。90 分钟够等到白天的下一轮补打。
@@ -107,6 +133,10 @@
 | `tools: []` 的精简 agy agent + `--json-schema` | 2026-11-26 | `--json-schema` 靠 agy 的 `finish` 工具交结果，`tools: []` 没有它，会反复重试 4 轮后放弃。当时以为精简 agent 都不能用；`agy_api` 0.2.0 改成 `tools: [finish]` 就能用，现在打分用的就是这种（见下面 2026-11-30 那条） |
 | 程序自己去 LinkedIn 搜这家公司的人，直接列出姓名和主页（找内推） | 2026-12-04 用户选择不做 | LinkedIn 对人员搜索盯得最紧，用抓取账号自动搜有被限制 / 封号的风险，免费账号每月还有搜索次数上限；用户以账号安全为先。改为只生成搜索链接，自己点开挑人。也没选「搜索引擎查 site:linkedin.com/in」：结果不全、常过时，还要搜索 API |
 | 用 `googlegmail:///cv=<会话id>/accountId=<n>` 在 iPhone 的 Gmail App 里直接打开某一封邮件 | 2026-12-11 查过后不用 | 没自己真机测；2026 年多个项目真机实测已失效（App 报 "Failed to understand link"），`googlegmail:///search?q=` 也一样，Gmail App 也不接管 `mail.google.com` 链接。改为复制搜索词 + 打开 App |
+| 抓 Indeed | 2026-12-11 决定不做（没试） | 用户问 Indeed 为什么没人联系；当时的判断：澳洲 Indeed 上的职位很多是从 SEEK / 公司官网转过来的，抓了主要是重复；反爬严。改为直接抓公司官网的招聘系统 |
+| 接 Dayforce、LiveHire、SuccessFactors、iCIMS、JobAdder、Employment Hero、Recruitee 的招聘页 | 2026-12-11 试过后不做 | Dayforce 接口 403；其他几个没找到能直接用的公开职位接口（Recruitee 没找到澳洲公司的样本验证）。这些公司的职位仍可能从 SEEK / LinkedIn 来 |
+| Workable 按公司名试代号 | 2026-12-11 试过后不做 | 试几十个代号后 `apply.workable.com` 一直回 429（`retry-after: 0`，停 20 秒也不恢复）。Workable 只从链接 / 手动加 |
+| 用 origin / referer 头解决 Workday 拉详情的 429 | 2026-12-11 试过 | 同一个请求带不带这些头都是时好时坏，限流是按 IP、跨公司的。改为被限流就同一系统剩下的下一轮再拉 |
 | 抓 HiringCafe（hiringcafe.com） | 2026-12-11 试过后不做 | curl 直接 403；Playwright 控制的真 Chrome 首页偶尔能过，搜索页（`/classic?searchState=`）和 `/jobs/<关键词>` 弹 Cloudflare 人机验证（勾选框），不能自动点；老接口 `/api/search-jobs` 已不是现在的搜索方式（结果在页面 `__NEXT_DATA__` 里）；robots.txt 禁止 `?searchState=` / `?page=`。用户决定不接。没试过的路：在专用 profile 里手动过一次验证再让脚本沿用 |
 | 整轮抓完才统一打分 | 2026-11-26 | LinkedIn 一轮 7–10 分钟，新职位要等很久才有分数。改成后台边抓边打 |
 | 底部弹层用 JS 跟手指（touchmove 改 transform） | 2026-11-25 | 几种调法在 iPhone 上都发涩（每帧等主线程、Safari 网页限 60 帧）。改用原生 scroll-snap |
@@ -120,7 +150,7 @@
 ---
 
 ## Score with agy's --json-schema: sync agy_api to 0.2.1
-2026-11-30 · 
+2026-11-30 · f85e4bb
 - 起因：源仓库 `~/agy-plugin-cc` 的客户端升到 0.2.0，推翻了"精简 agent 不能用 `--json-schema`"的结论：它靠的是 agy 的 `finish` 工具，agent 写 `tools: [finish]` 就能用。用户要求把副本同步过来。同步 local-life-app 时又发现 agy 超时会被误报，源仓库修成 0.2.1，这里在提交前一起同步。
 - 改了什么：
   - `agy_api.py` 整个覆盖成 0.2.1（先同步 0.2.0，再同步 0.2.1），文件头保留两行来源说明（和 0.1.0 一样，这两行替换了源文件的 `#!` 行），其余和源文件相同。

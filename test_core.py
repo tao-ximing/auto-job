@@ -459,3 +459,206 @@ class NetworkBlips(unittest.TestCase):
              m.patch("gmail_sync.new_message_ids", side_effect=KeyError("historyId")):
             with self.assertRaises(KeyError):   # 别的错误照旧崩溃、推送
                 r.gmail_poll()
+
+
+class OfficialSites(unittest.TestCase):
+    """公司官网招聘系统（ats.py）：链接认得出、地点筛得对、入库和 SEEK 去重、单家出错 / 断网不拖垮整轮、断网时不把公司记成"没有招聘页"。"""
+
+    def setUp(self):
+        import ats, run
+        from unittest import mock
+        self.ats, self.run, self.mock = ats, run, mock
+        self.c = connect(os.path.join(_TMP, f"ats_{self._testMethodName}.db"))
+        self.ing = Ingestor(self.c)
+        self.cfg = ats.config({})
+        run._net_gave_up = False
+        self.addCleanup(setattr, run, "_net_gave_up", False)
+
+    def test_parse_url(self):
+        cases = {
+            "https://jobs.ashbyhq.com/upguard/ccdea9f7/application?utm_source=x": ("ashby", "upguard"),
+            "https://job-boards.anz.greenhouse.io/octopusdeploy/jobs/4008870201?gh_src=x": ("greenhouse", "octopusdeploy"),
+            "https://boards.greenhouse.io/embed/job_app?for=canva&token=1": ("greenhouse", "canva"),
+            "https://jobs.lever.co/myob-2/812b380b/apply?lever-source=LinkedIn": ("lever", "myob-2"),
+            "https://jobs.smartrecruiters.com/OFX1/744000163804619-principal": ("smartrecruiters", "OFX1"),
+            "https://apply.workable.com/andromeda-robotics/j/27F20D0979/": ("workable", "andromeda-robotics"),
+            "https://apply.workable.com/j/27F20D0979/apply": None,   # 只有职位号，看不出公司
+            "https://dyflex.breezy.hr/p/869bbbe954bd-senior": ("breezy", "dyflex"),
+            "https://skillfield.bamboohr.com/careers/103?source=LinkedIn": ("bamboohr", "skillfield"),
+            "https://magentus.teamtailor.com/jobs/8797163-senior": ("teamtailor", "magentus"),
+            "https://reagroup.wd3.myworkdayjobs.com/reacareers/job/Richmond/Staff_R1?source=LinkedIn": ("workday", "reagroup.wd3.myworkdayjobs.com/reagroup/reacareers"),
+            "https://latitudefinancial.wd3.myworkdayjobs.com/en-US/careers/details/Lead-Engineer_R8075": ("workday", "latitudefinancial.wd3.myworkdayjobs.com/latitudefinancial/careers"),
+            "https://wd1.myworkdaysite.com/recruiting/ssctech/SSCTechnologies/job/Sydney/SRE_R47359": ("workday", "wd1.myworkdaysite.com/ssctech/SSCTechnologies"),
+            "https://ebuu.fa.ap1.oraclecloud.com/hcmUI/CandidateExperience/en/job/73823/?utm_medium=jobshare": ("oracle", "ebuu.fa.ap1.oraclecloud.com/CX_1"),
+            "https://x.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_9/job/12/": ("oracle", "x.fa.ocs.oraclecloud.com/CX_9"),
+            "https://careers.pageuppeople.com/772/cw/en/job/508544/senior": ("pageup", "772"),
+            "https://secure.dc2.pageuppeople.com/apply/533/gateway/Default.aspx?c=apply": ("pageup", "533"),
+            "https://neara.com/company/careers?ashby_jid=7e8276c4": None,   # Ashby 挂在自己域名下：看不出代号
+            "https://au.seek.com/job/1": None,
+            "not a url": None,
+        }
+        for u, want in cases.items():
+            self.assertEqual(self.ats.parse_url(u), want, u)
+
+    def test_location(self):
+        w = lambda **j: self.ats.want_location({"title": "Engineer", **j}, self.cfg)
+        self.assertTrue(w(location="Richmond, Melbourne VIC"))
+        self.assertTrue(w(location="AU - Sydney; AU - Melbourne"))
+        self.assertTrue(w(location="Australia"))                          # 没写城市：可能在墨尔本，要
+        self.assertTrue(w(location="Mulgrave", country="AU"))             # 只写郊区名
+        self.assertTrue(w(location="Sydney, NSW, Australia", remote=True))
+        self.assertTrue(w(location="Australia - Remote"))
+        self.assertTrue(w(location="Remote - APAC", remote=True))
+        self.assertTrue(w(location="", title="AI Engineer - Remote (ANZ)"))   # BambooHR：地区只在职位名里
+        self.assertFalse(w(location="Sydney, NSW, Australia"))            # 澳洲其他城市、不远程
+        self.assertFalse(w(location="Brisbane City, QLD", country="AU"))
+        self.assertFalse(w(location="Remote", country="United States", remote=True))
+        self.assertFalse(w(location="London, United Kingdom"))
+        self.assertIsNone(w(location="", country=None))                  # 还不知道：等详情
+
+    def board(self, ats="ashby", board="acme", company="Acme Pty Ltd"):
+        self.ats.add_board(self.c, ats, board, company, "manual")
+        return self.c.execute("SELECT * FROM ats_boards WHERE ats=? AND board=?", (ats, board)).fetchone()
+
+    def jobs(self):
+        desc = "Build LLM agents in Python. " * 20
+        return [
+            {"id": "1", "title": "AI Engineer", "location": "Melbourne, VIC", "url": "https://jobs.ashbyhq.com/acme/1",
+             "apply_url": "https://jobs.ashbyhq.com/acme/1/application", "posted_at": "2026-12-01T00:00:00Z", "description": desc},
+            {"id": "2", "title": "Account Executive", "location": "Melbourne, VIC", "url": "u2", "description": "Sell things. " * 30},   # 职位名不要
+            {"id": "3", "title": "Software Engineer", "location": "Sydney, NSW", "url": "u3", "description": "Other " * 30},           # 地点不要
+        ]
+
+    def test_rate_limited_details_wait_for_next_round(self):
+        # 拉详情被限流（重试过还是 429）：这家剩下的新职位这一轮不再拉详情、不入库，下一轮还能拉到
+        import urllib.error
+        self.board("smartrecruiters", "acme")
+        jobs = [{"id": str(i), "title": "AI Engineer", "location": "Melbourne, VIC", "url": f"u{i}", "description": "x " * 50} for i in range(5)]
+        calls = []
+        def limited(j):
+            calls.append(j["id"])
+            raise urllib.error.HTTPError("u", 429, "Too Many Requests", None, None)
+        with self.mock.patch.dict(self.ats.FETCH, {"smartrecruiters": lambda board: iter([dict(j) for j in jobs])}), \
+             self.mock.patch.dict(self.ats.DETAIL, {"smartrecruiters": lambda j, b: limited(j)}), \
+             self.mock.patch.object(self.ats.time, "sleep"):
+            self.assertEqual(self.ats.crawl(self.c, self.ing, self.cfg)[:3], (0, 0, 0))
+            self.assertEqual(calls, ["0"])   # 第一个被限流后不再请求
+            with self.mock.patch.dict(self.ats.DETAIL, {"smartrecruiters": lambda j, b: None}):
+                self.assertEqual(self.ats.crawl(self.c, self.ing, self.cfg)[:2], (5, 5))
+
+    def test_crawl_keeps_boards_switched_off_meanwhile(self):
+        # 拉的过程中用户在网页上关掉了一家：拉完不能把它又打开
+        b = self.board()
+        def fetch(board):
+            self.c.execute("UPDATE ats_boards SET enabled=0 WHERE id=?", (b["id"],)); self.c.commit()
+            return iter(self.jobs())
+        with self.mock.patch.dict(self.ats.FETCH, {"ashby": fetch}):
+            self.ats.crawl(self.c, self.ing, self.cfg)
+        self.assertEqual(self.c.execute("SELECT enabled FROM ats_boards WHERE id=?", (b["id"],)).fetchone()[0], 0)
+
+    def test_rate_limit_shared_across_boards(self):
+        # 同一个招聘系统的限流是跨公司的：第一家被限流后，同一系统后面的公司这一轮不再拉详情；别的系统不受影响
+        import urllib.error
+        self.board("smartrecruiters", "acme"); self.board("smartrecruiters", "beta", "Beta"); self.board("bamboohr", "gamma", "Gamma")
+        jobs = lambda board: iter([{"id": f"{board}{i}", "title": "AI Engineer", "location": "Melbourne, VIC", "url": f"u{board}{i}",
+                                     "description": "x " * 50} for i in range(2)])
+        calls = []
+        def limited(j):
+            calls.append(j["id"])
+            raise urllib.error.HTTPError("u", 429, "Too Many Requests", None, None)
+        with self.mock.patch.dict(self.ats.FETCH, {"smartrecruiters": jobs, "bamboohr": jobs}), \
+             self.mock.patch.dict(self.ats.DETAIL, {"smartrecruiters": lambda j, b: limited(j), "bamboohr": lambda j, b: None}), \
+             self.mock.patch.object(self.ats.time, "sleep"):
+            seen, new = self.ats.crawl(self.c, self.ing, self.cfg)[:2]
+        self.assertEqual(calls, ["acme0"])
+        self.assertEqual((seen, new), (2, 2))   # bamboohr 的两条照常入库
+
+    def test_crawl_ingest_and_dedupe(self):
+        # SEEK 上已经有同一个职位：官网的帖子要挂到同一个 job 上，公司名用名单上的（和 SEEK 写法一致）
+        self.ing.add(post()); self.c.commit()
+        b = self.board()
+        with self.mock.patch.dict(self.ats.FETCH, {"ashby": lambda board: iter(self.jobs())}):
+            seen, new, failed, done, net = self.ats.crawl(self.c, self.ing, self.cfg)
+            self.assertEqual((seen, new, failed, done, net), (1, 1, 0, 1, None))
+            p = self.c.execute("SELECT * FROM postings WHERE source='ats'").fetchone()
+            self.assertEqual(p["source_id"], "ashby:acme:1")
+            self.assertEqual(p["company"], "Acme Pty Ltd")
+            extra = json.loads(p["extra"])
+            self.assertEqual((extra["quick_apply"], extra["apply_url"]), (False, "https://jobs.ashbyhq.com/acme/1/application"))
+            seek_job = self.c.execute("SELECT job_id FROM postings WHERE source='seek'").fetchone()[0]
+            self.assertEqual(p["job_id"], seek_job)
+            self.assertEqual(self.c.execute("SELECT jobs, error FROM ats_boards WHERE id=?", (b["id"],)).fetchone()[:], (1, None))
+            # 再抓一次：已见的不算新的
+            self.assertEqual(self.ats.crawl(self.c, self.ing, self.cfg)[:2], (1, 0))
+
+    def test_board_errors(self):
+        import io, urllib.error
+        gone, broken, fine = self.board(board="gone"), self.board(board="broken"), self.board(board="fine")
+        def fetch(board):
+            if board == "gone":
+                raise urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO())
+            if board == "broken":
+                raise ValueError("bad json")
+            return iter(self.jobs())
+        with self.mock.patch.dict(self.ats.FETCH, {"ashby": fetch}):
+            seen, new, failed, done, net = self.ats.crawl(self.c, self.ing, self.cfg)
+        self.assertEqual((new, failed, done, net), (1, 2, 3, None))   # 单家出错不影响别家
+        row = lambda b: self.c.execute("SELECT enabled, error FROM ats_boards WHERE id=?", (b["id"],)).fetchone()
+        self.assertEqual(row(gone)["enabled"], 0)                    # 404：换了招聘系统，自动关掉
+        self.assertEqual(row(broken)["enabled"], 1)
+        self.assertIn("bad json", row(broken)["error"])
+
+    def test_network_outage_resumes(self):
+        """断网：出错的那家不记成出错、不标记已抓；run_ats 等网络恢复后从这家接着拉，不报错。"""
+        first, second = self.board(board="first"), self.board(board="second")
+        calls = []
+        def fetch(board):
+            calls.append(board)
+            if board == "second" and calls.count("second") == 1:
+                raise NetworkBlips.dns_fail(self)
+            return iter([dict(j, id=f"{board}-{j['id']}") for j in self.jobs()])
+        r = self.run
+        with self.mock.patch.dict(self.ats.FETCH, {"ashby": fetch}), \
+             self.mock.patch.object(r, "wait_for_network", return_value=True), \
+             self.mock.patch.object(self.ats, "discover_from_postings", return_value=0), \
+             self.mock.patch.object(self.ats, "probe_companies", return_value=(0, 0)), \
+             self.mock.patch.object(self.ats.time, "sleep"):
+            seen, new = r.run_ats(self.c, self.ing, {})
+        self.assertEqual(calls, ["first", "second", "second"])       # first 不重拉，second 断网后重拉
+        self.assertEqual(new, 2)
+        self.assertIsNone(self.c.execute("SELECT error FROM runs WHERE source='ats'").fetchone()[0])
+        self.assertIsNone(self.c.execute("SELECT error FROM ats_boards WHERE id=?", (second["id"],)).fetchone()[0])
+
+    def test_probe_not_recorded_when_unsure(self):
+        """试代号时断网：不能把公司记成"没有招聘页"（每家只试一次，记错了就永远找不回来）。"""
+        self.ing.add(post(company="Heidi Health")); self.c.commit()
+        with self.mock.patch.object(self.ats, "try_board", return_value="unknown"):
+            self.assertEqual(self.ats.probe_companies(self.c), (0, 0))
+        self.assertEqual(self.c.execute("SELECT count(*) FROM ats_probes").fetchone()[0], 0)
+        with self.mock.patch.object(self.ats, "try_board", side_effect=lambda a, s, c=None: (3, None) if (a, s) == ("ashby", "heidihealth") else None):
+            self.assertEqual(self.ats.probe_companies(self.c), (1, 1))
+        self.assertEqual(self.c.execute("SELECT found FROM ats_probes").fetchone()[0], "ashby:heidihealth")
+        self.assertEqual(self.c.execute("SELECT origin, company FROM ats_boards").fetchone()[:], ("probe", "Heidi Health"))
+
+    def test_discover_from_postings(self):
+        self.ing.add(post(extra={"quick_apply": False, "apply_url": "https://jobs.lever.co/myob-2/1/apply"}, company="MYOB")); self.c.commit()
+        self.assertEqual(self.ats.discover_from_postings(self.c), 1)
+        self.assertEqual(self.ats.discover_from_postings(self.c), 0)   # 已经有了
+        self.assertEqual(self.c.execute("SELECT ats, board, company, origin FROM ats_boards").fetchone()[:], ("lever", "myob-2", "MYOB", "apply_url"))
+
+    def test_probe_name_check(self):
+        """接口给了公司名的，要和我们的对得上，防止同一个代号是别家公司。"""
+        with self.mock.patch.dict(self.ats.FETCH, {"greenhouse": lambda s: iter([{"id": 1, "title": "x", "company": "Shield AI"}])}):
+            self.assertIsNone(self.ats.try_board("greenhouse", "shield", "Shield"))
+            self.assertIsNotNone(self.ats.try_board("greenhouse", "shield", "Shield AI Pty Ltd"))
+        # 接口不给公司名的（Ashby、BambooHR；Breezy 回的是代号）：至少要有一个澳洲职位才算（2026-12-11：bamboohr「seek」是犹他州的另一家）
+        us = [{"id": 1, "title": "x", "location": "Seattle, WA"}, {"id": 2, "title": "y", "location": "Remote", "country": "US"}]
+        with self.mock.patch.dict(self.ats.FETCH, {"ashby": lambda s: iter(us), "breezy": lambda s: iter([{"id": 1, "title": "x", "company": "iterate", "location": "Dublin, IE"}])}):
+            self.assertIsNone(self.ats.try_board("ashby", "propel", "Propel"))
+            self.assertIsNone(self.ats.try_board("breezy", "iterate", "Iterate"))
+            self.assertIsNotNone(self.ats.try_board("ashby", "propel", None, check_name=False))   # 手动贴的链接不查
+        with self.mock.patch.dict(self.ats.FETCH, {"ashby": lambda s: iter(us + [{"id": 3, "title": "z", "location": "Melbourne, Victoria"}])}):
+            self.assertIsNotNone(self.ats.try_board("ashby", "neara", "Neara"))
+        # 别的系统回的公司名就算和代号一样也是真名字（SmartRecruiters「SEEK」），照常只核对公司名
+        with self.mock.patch.dict(self.ats.FETCH, {"smartrecruiters": lambda s: iter([{"id": 1, "title": "x", "company": "Synechron", "location": "Geneva"}])}):
+            self.assertIsNotNone(self.ats.try_board("smartrecruiters", "synechron", "Synechron"))
