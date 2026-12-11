@@ -461,6 +461,26 @@ class NetworkBlips(unittest.TestCase):
                 r.gmail_poll()
 
 
+class EmailRejectRules(unittest.TestCase):
+    """拒信措辞：假设语气（If you're not selected…）不算被拒，真拒信照样认得出。"""
+
+    def check(self, subject, body, want):
+        import gmail_sync
+        self.assertEqual(gmail_sync.classify_rules("no-reply@ashbyhq.com", subject, body)[0], want, body)
+
+    def test_acknowledgement_with_conditional_is_applied(self):
+        self.check("Thank you Sam for applying to Acme!", "We have received your application. Our team will review your application and "
+                   "will be in touch if your qualifications match. If you're not selected for an interview, keep an eye on our careers page.", "applied")
+        self.check("Thank you for applying to Acme", "If you are not selected for this position, keep an eye on our jobs page.", "applied")
+        self.check("Application received", "Should your application be unsuccessful, we will keep your details on file.", "applied")
+
+    def test_real_rejections(self):
+        self.check("Update on your application", "After careful consideration, we will not be progressing with your application.", "rejected")
+        self.check("Your application", "Unfortunately you have not been selected for this role.", "rejected")
+        # 前一句有 if，后一句才是拒绝：不跨句子，照样算被拒
+        self.check("Your application", "If you have any questions, contact us. We regret to inform you that you were unsuccessful.", "rejected")
+
+
 class Referrals(unittest.TestCase):
     """找内推：大厂名单（完整匹配、网页增删）、联系人按公司记、5 天没回提示跟进、列表 / 详情带上这些。"""
 

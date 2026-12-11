@@ -17,8 +17,23 @@
 
 ---
 
-## Only take career-site jobs posted in the last week, and show one company-site apply button per job
+## Stop reading "if you're not selected" in an application acknowledgement as a rejection
 2026-12-11 · 
+- 起因：用户看到最新一条「被拒」其实是 Neara 的投递确认信（「Thank you … for applying to Neara!」），问为什么判成拒信。查下来是规则判的，不是 Gemini：信里有一句「If you're not selected for an interview, keep an eye on our careers page」，命中了拒信措辞 `not selected for`，规则当成「可信」，Gemini 只补了公司名（所以 `classified_by` 记的是 gemini）。用新规则把库里 213 封存了正文的邮件过了一遍，还有一封一样的：2026-12-03 Grafana Labs 的确认信（「If you are not selected for this position…」）。
+- 改了什么：拒信措辞前面、同一句里紧挨着条件词（if / should / unless / in the event / in case / whether）的不算拒绝（`gmail_sync.is_rejection`、`REJECT_COND`）。
+- 文件：`gmail_sync.py`、`test_core.py`（新增 `EmailRejectRules` 2 个）、`ARCHITECTURE.md`（5.2 规则模板、第 2 节 test_core 说明）、`CHANGELOG.md`（补上一条的提交号）。
+- 数据：
+  - 先备份 `jobs.db-before-reject-fix-20261211`（项目目录，不进 git）。
+  - 两封邮件 `status` 改成 applied：`1a26324a970e3c4d`（Neara）、`1a2390c4e7d259d1`（Grafana Labs）。
+  - 职位 1935（Neara AI Product Engineer）状态 rejected → applied，时间线加一条「更正」。职位 1090（Grafana Labs）12-09 收到了真拒信，状态仍是被拒，时间线加一条说明。
+  - 另外（和这次的代码无关，用户要求的批量操作）：用户看过待处理后，让把待处理的 120 个职位全部改成 skipped（不投），每个加一条时间线「批量：待处理全部移到不投」。改前备份 `jobs.db-before-bulk-skip-20261211`。
+- 验证：
+  - 库里 213 封存了正文的邮件：旧规则命中拒信措辞 28 封，新规则 26 封，少掉的正好是这两封确认信，其余真拒信照样命中。
+  - `python3 -m unittest test_core`（43 个）、`python3 -m unittest test_rules`、`python3 docs_check.py` 通过；把 `is_rejection` 换回直接 `REJECT.search`，`EmailRejectRules` 失败。
+- 遗留：只认得这几个条件词；「Unfortunately, if…」这种条件句里夹着真拒绝的写法会漏判（目前库里没有）。
+
+## Only take career-site jobs posted in the last week, and show one company-site apply button per job
+2026-12-11 · ea3d5e6
 - 起因：
   - 用户让统计这一轮待处理的 123 个职位：及格（≥60）只有 8 个，110 个低于 45；115 个只来自官网，其中 88 个发布超过一周，都是第一次抓一家公司时带进来的积压职位（12-11 入库的 103 条官网帖子里 92 条超过一周）。按公司名试代号还剩 364 家没试，按每轮 40 家还会持续进来两天左右。用户选只抓一周内发布的。
   - 用户问为什么每轮只试 40 家：当时定得保守；实测一家约 1.3 秒，40 家约 1 分钟。

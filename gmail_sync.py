@@ -89,6 +89,16 @@ REJECT = re.compile(r"unlikely to progress|not (to )?progress(ing)? (with )?your
                     r"(have|has) (been )?unsuccessful|were unsuccessful|application (was|has been|is) unsuccessful|regret to (inform|advise)|"
                     r"(move|moving|proceed|proceeding) forward with other candidates|candidates whose (experience|skills|background)|"
                     r"position has been filled|not been shortlisted|not (been )?selected (for|to)", re.I)
+# 拒信措辞前面紧挨着条件词的是假设语气，不是拒绝：投递确认信里常写「If you're not selected for an interview, keep an eye on…」
+# （2026-12-11 Neara、2026-12-03 Grafana Labs 的确认信都因此被判成被拒）。条件词到措辞之间不跨句子。
+REJECT_COND = re.compile(r"\b(if|should|unless|in the event|in case|whether)\b[^.!?\n]{0,60}$", re.I)
+
+
+def is_rejection(body):
+    body = body or ""
+    return any(not REJECT_COND.search(body[max(0, m.start() - 80):m.start()]) for m in REJECT.finditer(body))
+
+
 OFFER = re.compile(r"pleased to offer|offer of employment|letter of offer|employment offer|we.?d like to offer you", re.I)
 INTERVIEW = re.compile(r"invit\w* (you )?to (an |a )?(interview|chat|call|meet)|schedule (an |a |your )?(interview|call|chat)|"
                        r"interview (invitation|request)|phone screen|book (a|your) (time|slot|interview)|your availability", re.I)
@@ -137,7 +147,7 @@ def classify_rules(sender, subject, body):
             if rx.search(subject):
                 status, confident = cat, True
                 break
-        if status is None and REJECT.search(body):            # 具体的拒信措辞：可信
+        if status is None and is_rejection(body):             # 具体的拒信措辞（不算假设语气的）：可信
             status, confident = "rejected", True
         if status is None and APPLIED.search(subject) and not unsure:
             status, confident = "applied", True

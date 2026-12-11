@@ -106,7 +106,7 @@
 | `static/index.html` | 前端 | 单文件 PWA（原生 JS） | 浏览器 |
 | `static/sw.js` | 前端 | service worker：**只**收推送、点通知打开页面，不缓存 | 浏览器 |
 | `docs_check.py` | 检查 | 本文档和代码逐项对比；篇幅提醒（本文档超过 1000 行、第 12 节某个子系统超过 150 行时提示拆到 `docs/<子系统>.md`，原处留一行索引；联动清单和第 9 节始终留在本文档） | 提交前钩子、手动 |
-| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）、短暂断网时等待和重试（`NetworkBlips`）、官网职位（`OfficialSites`：认链接、地点筛选、入库去重、404 自动关、断网接着拉、试代号拿不准不记、公司名对不上不算）、找内推（`Referrals`：大厂名单完整匹配和增删、联系人按公司共用、跟进提醒、列表 / 详情带上）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
+| `test_core.py` | 测试（进 git） | 状态规则、邮件改状态、`score_one` 怎么调 `agy_api`（system / prompt / 失败）、后台打分（中途 / 最后一刻 / id 复用）、并发写入、没打分的先不显示 / 不推送（`HideUnscored`）、短暂断网时等待和重试（`NetworkBlips`）、官网职位（`OfficialSites`：认链接、地点筛选、入库去重、404 自动关、断网接着拉、试代号拿不准不记、公司名对不上不算、只要一周内发布的）、拒信措辞（`EmailRejectRules`：假设语气不算被拒）、找内推（`Referrals`：大厂名单完整匹配和增删、联系人按公司共用、跟进提醒、列表 / 详情带上）。有本机 `filters.toml` 时会读它 | `python3 -m unittest test_core` |
 | `test_rules.py` | 测试（不进 git） | 依赖个人 `filters.toml` 的测试 | `python3 -m unittest test_rules` |
 | `checks/ui_check.mjs` | 检查 | 网页脚本语法、页面启动、投递链接各种情况、复制 JD、找人内推链接（含大厂排在投递按钮前面）、打开邮件、官网公司名单（只发 GET，可对正式服务跑） | 改了 `static/` 后手动跑 |
 | `hooks/pre-commit` | git 钩子 | 改了非 `*.md` 文件必须同时改 CHANGELOG.md；对暂存区快照跑 `docs_check.py` | `git config core.hooksPath hooks` |
@@ -478,7 +478,7 @@
 | 其他（applied / assessment / interview / offer） | 只往前走（`_RANK`），`offer` / `rejected` 之后不再变 |
 
 邮件分类（`gmail_sync.classify_rules` → 不确定时 `llm.classify_email`）：
-- 规则模板：SEEK 确认 / 不太可能进一步 / 已查看 / 职位关闭；LinkedIn 已发送 / 已查看；标题里明确的结果；具体的拒信措辞。"对方已查看"算 `applied`。
+- 规则模板：SEEK 确认 / 不太可能进一步 / 已查看 / 职位关闭；LinkedIn 已发送 / 已查看；标题里明确的结果；具体的拒信措辞（`REJECT`，经 `is_rejection`：措辞前同一句里紧挨着 if / should / unless / in the event / in case / whether 的是假设语气，不算——投递确认信常写「If you're not selected for an interview, keep an eye on…」）。"对方已查看"算 `applied`。
 - 规则不确定（只在正文里出现的线索、标题是 Update / Outcome / Next steps 之类）或没提取到公司名时交给 Gemini；Gemini 的 JSON 直接返回 `status`（取值 `EMAIL_STATUSES`）和 `job_related`。
 - **Gemini 调用失败 / 超预算 / 没 key 时**（`llm.classify_email` 返回 None），用规则的初步结果（可能是 NULL）存库，**游标照样往前推**，这封邮件不会再被自动重新分类。
 - 被拒 / 笔试 / 面试 / Offer（`gmail_sync.NOTABLE`）推送到手机：按邮件本身的分类推，即使没匹配上职位、或职位状态没变。
